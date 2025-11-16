@@ -49,6 +49,66 @@ def compute_nei_distance(F_matrix):
     return distance
 
 
+def compute_gst_distance(F_matrix):
+    """
+    Compute G_ST (Nei's standardized genetic distance) from F-matrix.
+
+    G_ST is a standardized measure of genetic differentiation that accounts
+    for within-population diversity. It ranges from 0 (no differentiation)
+    to 1 (complete differentiation).
+
+    Formula for populations X and Y:
+        G_ST = (J_S - J_T) / (1 - J_T)
+
+    where:
+        J_T = (J_XX + 2*J_XY + J_YY) / 4  (total heterozygosity)
+        J_S = (J_XX + J_YY) / 2           (subpopulation heterozygosity)
+
+    This simplifies to:
+        G_ST(i,j) = (F_ii + F_jj - 2*F_ij) / (4 - F_ii - 2*F_ij - F_jj)
+
+    Args:
+        F_matrix: (M, M) F-matrix (IBD probability matrix)
+
+    Returns:
+        distance_matrix: (M, M) G_ST distance matrix
+
+    Notes:
+        - Diagonal elements are set to 0 (no distance within same population)
+        - If denominator is close to 0 (< 1e-10), returns np.nan
+        - Can produce negative values if F_ij > (F_ii + F_jj)/2
+          (indicates higher between-population IBD than within-population)
+
+    References:
+        Nei, M. (1973). Analysis of gene diversity in subdivided populations.
+        Proceedings of the National Academy of Sciences, 70(12), 3321-3323.
+    """
+    M = F_matrix.shape[0]
+    distance = np.zeros((M, M))
+
+    for i in range(M):
+        for j in range(M):
+            if i == j:
+                distance[i, j] = 0.0  # Self-distance is 0
+            else:
+                F_ii = F_matrix[i, i]
+                F_jj = F_matrix[j, j]
+                F_ij = F_matrix[i, j]
+
+                numerator = F_ii + F_jj - 2 * F_ij
+                denominator = 4 - F_ii - 2 * F_ij - F_jj
+
+                # Handle edge cases where denominator is close to 0
+                if abs(denominator) < 1e-10:
+                    # This occurs when F_ii + 2*F_ij + F_jj ≈ 4
+                    # which is theoretically possible if all F values are very high
+                    distance[i, j] = np.nan
+                else:
+                    distance[i, j] = numerator / denominator
+
+    return distance
+
+
 def compute_f_distance(F_matrix, method='1-F'):
     """
     Compute distance from F-matrix using various methods.
@@ -60,6 +120,8 @@ def compute_f_distance(F_matrix, method='1-F'):
                    Interprets F as similarity, distance = dissimilarity
             'nei': Nei's genetic distance
                    Standard population genetics metric
+            'gst': Nei's G_ST (standardized genetic distance)
+                   Accounts for within-population diversity
             'sqrt': sqrt(1 - F_ij)
                    Sometimes used in population genetics
             '-log': -log(F_ij)
@@ -86,6 +148,9 @@ def compute_f_distance(F_matrix, method='1-F'):
     elif method == 'nei':
         return compute_nei_distance(F_matrix)
 
+    elif method == 'gst':
+        return compute_gst_distance(F_matrix)
+
     elif method == 'sqrt':
         # Square root of dissimilarity
         distance = np.sqrt(1.0 - F_matrix)
@@ -100,7 +165,7 @@ def compute_f_distance(F_matrix, method='1-F'):
 
     else:
         raise ValueError(f"Unknown method: {method}. "
-                        f"Choose from: '1-F', 'nei', 'sqrt', '-log'")
+                        f"Choose from: '1-F', 'nei', 'gst', 'sqrt', '-log'")
 
 
 def compare_distance_methods(F_matrix, methods=None):
@@ -115,7 +180,7 @@ def compare_distance_methods(F_matrix, methods=None):
         dict: {method_name: distance_matrix}
     """
     if methods is None:
-        methods = ['1-F', 'nei', 'sqrt', '-log']
+        methods = ['1-F', 'nei', 'gst', 'sqrt', '-log']
 
     results = {}
     for method in methods:
