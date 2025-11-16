@@ -477,13 +477,15 @@ def plot_concentric_heatmaps(df, output_dir='IBD_analysis/results/concentric_ana
         fig.suptitle(f'M={M_val}, {case}, {method} distance', fontsize=14, y=1.02)
         plt.tight_layout()
 
-        # Save
-        filename = f'concentric_heatmap_M{M_val}_{case}_{method}.png'
-        filepath = os.path.join(output_dir, filename)
+        # Save with hierarchical directory structure
+        subdir = os.path.join(output_dir, 'concentric_heatmap', f'M{M_val}', method)
+        os.makedirs(subdir, exist_ok=True)
+        filename = f'{case}.png'
+        filepath = os.path.join(subdir, filename)
         plt.savefig(filepath, dpi=150, bbox_inches='tight')
         plt.close()
 
-        print(f"Saved: {filename}")
+        print(f"Saved: concentric_heatmap/M{M_val}/{method}/{filename}")
 
 
 def plot_summary_statistics(df, output_dir='IBD_analysis/results/concentric_analysis'):
