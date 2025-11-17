@@ -25,12 +25,6 @@ Symmetries of the F-matrix (always hold regardless of the model):
 These symmetries significantly reduce the number of independent variables
 in the symbolic computation.
 
-Performance Optimization:
-    - Uses multiprocessing for parallel simplification of matrix elements
-    - Simplification of G matrix and F-matrix solutions are parallelized
-    - Number of parallel workers configurable via n_workers parameter
-    - Defaults to CPU count if not specified
-    - Can be controlled via --workers command-line argument
 """
 
 import sympy
@@ -40,7 +34,6 @@ import pickle
 from datetime import datetime
 from typing import List, Dict, Any, Tuple
 import multiprocessing as mp
-from functools import partial
 
 
 # ============================================================================
@@ -179,18 +172,72 @@ def get_case_name(center_prestige: bool, centralized_neologism_creation: bool) -
 # 2. Parallel Processing Helper Functions
 # ============================================================================
 
-def _simplify_single_element(args):
+def _simplify_G_element(args):
     """
-    Helper function for parallel simplification of a single matrix element.
+    Worker function to compute and simplify a single G matrix element.
+
+    This function reconstructs W, D, F_symbolic in the worker process,
+    then computes and simplifies G[i,j]. This avoids transferring large
+    sympy expressions between processes.
 
     Args:
-        args: Tuple of (i, j, expression)
+        args: Tuple of (i, j, M, center_prestige, var_map, unique_vars, mu_vec)
 
     Returns:
-        Tuple of (i, j, simplified_expression)
+        Tuple of (i, j, simplified_G_ij)
     """
-    i, j, expr = args
-    return (i, j, simplify(expr))
+    i, j, M, center_prestige, var_map, unique_vars, mu_vec = args
+
+    # Define symbolic variables (recreate in worker)
+    N, m, alpha = symbols('N m alpha', real=True, positive=True)
+
+    # Rebuild W matrix
+    W = build_W_matrix(M, center_prestige, m)
+
+    # Rebuild D matrix
+    D = Matrix.diag(*[1 - mu for mu in mu_vec])
+
+    # Rebuild F_symbolic matrix
+    f_vars_dict = {var_name: symbols(var_name, real=True, positive=True)
+                   for var_name in unique_vars}
+    F_symbolic = sympy.zeros(M, M)
+    for ii in range(M):
+        for jj in range(M):
+            var_name = var_map[(ii, jj)]
+            F_symbolic[ii, jj] = f_vars_dict[var_name]
+
+    # Compute G = W D F D W^T
+    G = W * D * F_symbolic * D * W.T
+
+    # Simplify the specific element
+    simplified = simplify(G[i, j])
+
+    return (i, j, simplified)
+
+
+def _simplify_solution_element(args):
+    """
+    Worker function to simplify a single F-matrix solution element.
+
+    Args:
+        args: Tuple of (i, j, var_name, solution_dict, unique_vars)
+
+    Returns:
+        Tuple of (i, j, simplified_solution)
+    """
+    i, j, var_name, solution_dict, unique_vars = args
+
+    # Recreate symbolic variables
+    f_vars_dict = {vname: symbols(vname, real=True, positive=True)
+                   for vname in unique_vars}
+
+    # Get the solution expression for this variable
+    solution_expr = solution_dict[var_name]
+
+    # Simplify
+    simplified = simplify(solution_expr)
+
+    return (i, j, simplified)
 
 
 # ============================================================================
@@ -267,7 +314,7 @@ def compute_f_matrix_stationary(M: int = 3,
         centralized_neologism_creation: Only center creates innovations (default: False)
         output_dir: Directory to save output files (default: IBD_analysis/results)
         verbose: Print progress messages
-        n_workers: Number of parallel workers (default: CPU count)
+        n_workers: Number of parallel workers (default: CPU count, use 1 for sequential)
 
     Returns:
         Tuple of (F_matrix, metadata):
@@ -358,8 +405,6 @@ def compute_f_matrix_stationary(M: int = 3,
 
     if verbose:
         print("Computing G = W D F D W^T...")
-    # Compute G = W @ D @ F @ D @ W.T
-    G = W * D * F_symbolic * D * W.T
 
     # Determine number of workers
     if n_workers is None:
@@ -368,22 +413,40 @@ def compute_f_matrix_stationary(M: int = 3,
     # Simplify G (this might take time)
     if verbose:
         print("Simplifying G matrix elements...")
-        print(f"  Using {n_workers} parallel workers...")
+        if n_workers == 1:
+            print("  Using sequential processing...")
+        else:
+            print(f"  Using {n_workers} parallel workers...")
 
-    # Prepare arguments for parallel processing
-    g_elements = [(i, j, G[i, j]) for i in range(M) for j in range(M)]
-
-    # Parallel simplification
     G_simplified = sympy.zeros(M, M)
-    with mp.Pool(processes=n_workers) as pool:
-        results = pool.map(_simplify_single_element, g_elements)
 
-    # Reconstruct G_simplified matrix from results
-    for i, j, simplified_expr in results:
-        G_simplified[i, j] = simplified_expr
+    if n_workers == 1:
+        # Sequential processing
+        # Still compute G for progress tracking
+        G = W * D * F_symbolic * D * W.T
+        for i in range(M):
+            for j in range(M):
+                if verbose and (i * M + j) % 5 == 0:
+                    print(f"  Simplifying G[{i},{j}]... ({i*M+j+1}/{M*M})")
+                G_simplified[i, j] = simplify(G[i, j])
+    else:
+        # Parallel processing - avoid computing G in parent process
+        # Prepare arguments for workers
+        g_args = [
+            (i, j, M, center_prestige, var_map, unique_vars, mu_vec)
+            for i in range(M) for j in range(M)
+        ]
 
-    if verbose:
-        print(f"  Simplified {M*M} G matrix elements")
+        # Process in parallel
+        with mp.Pool(processes=n_workers) as pool:
+            results = pool.map(_simplify_G_element, g_args)
+
+        # Reconstruct G_simplified from results
+        for i, j, simplified_expr in results:
+            G_simplified[i, j] = simplified_expr
+
+        if verbose:
+            print(f"  Completed {M*M} elements")
 
     # Set up equations
     if verbose:
@@ -436,29 +499,43 @@ def compute_f_matrix_stationary(M: int = 3,
 
     solution = solution[0]
 
+    # Convert solution dict to use variable names as keys (for easier pickling)
+    solution_by_var = {var_name: solution[sym] for var_name, sym in f_vars_dict.items()}
+
     # Build final F-matrix with solutions
     if verbose:
         print("\nSimplifying solutions...")
-        print(f"  Using {n_workers} parallel workers...")
+        if n_workers == 1:
+            print("  Using sequential processing...")
+        else:
+            print(f"  Using {n_workers} parallel workers...")
 
-    # Prepare arguments for parallel processing
-    f_elements = []
-    for i in range(M):
-        for j in range(M):
-            var_name = var_map[(i, j)]
-            f_elements.append((i, j, solution[f_vars_dict[var_name]]))
-
-    # Parallel simplification
     F_solution = sympy.zeros(M, M)
-    with mp.Pool(processes=n_workers) as pool:
-        results = pool.map(_simplify_single_element, f_elements)
 
-    # Reconstruct F_solution matrix from results
-    for i, j, simplified_expr in results:
-        F_solution[i, j] = simplified_expr
+    if n_workers == 1:
+        # Sequential processing
+        for i in range(M):
+            for j in range(M):
+                var_name = var_map[(i, j)]
+                F_solution[i, j] = simplify(solution_by_var[var_name])
+    else:
+        # Parallel processing
+        # Prepare arguments for workers
+        f_args = [
+            (i, j, var_map[(i, j)], solution_by_var, unique_vars)
+            for i in range(M) for j in range(M)
+        ]
 
-    if verbose:
-        print(f"  Simplified {M*M} solution elements")
+        # Process in parallel
+        with mp.Pool(processes=n_workers) as pool:
+            results = pool.map(_simplify_solution_element, f_args)
+
+        # Reconstruct F_solution from results
+        for i, j, simplified_expr in results:
+            F_solution[i, j] = simplified_expr
+
+        if verbose:
+            print(f"  Completed {M*M} elements")
 
     if verbose:
         print("Solution found and simplified!\n")
@@ -489,7 +566,7 @@ def compute_f_matrix_stationary(M: int = 3,
 
 
 # ============================================================================
-# 4. Output Functions
+# 3. Output Functions
 # ============================================================================
 
 def save_results(M: int, case_name: str, F_matrix: Matrix,
@@ -712,7 +789,7 @@ def write_results_to_md(M: int, case_name: str, F_matrix: Matrix,
 
 
 # ============================================================================
-# 5. Main Function
+# 4. Main Function
 # ============================================================================
 
 def main():
@@ -730,7 +807,7 @@ def main():
     parser.add_argument('--output-dir', type=str, default=None,
                        help='Output directory (default: IBD_analysis/results)')
     parser.add_argument('--workers', type=int, default=None,
-                       help='Number of parallel workers (default: CPU count)')
+                       help='Number of parallel workers (default: CPU count, use 1 for sequential)')
 
     args = parser.parse_args()
 
