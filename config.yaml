@@ -1,0 +1,12 @@
+# Configuration file for data and figure directories
+# このファイルでデータとfigureの保存先ディレクトリを管理します
+
+paths:
+  # Raw simulation data directory
+  data_raw: "data/naive_simulation/raw"
+
+  # Figure output directory
+  data_fig: "data/naive_simulation/fig"
+
+  # Distance data directory
+  data_distance: "data/naive_simulation/distance"
