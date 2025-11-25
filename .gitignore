@@ -71,6 +71,7 @@ Pipfile.lock
 nohup.out
 data/
 results/
+IBD_analysis/checkpoints/
 *.npy
 *.csv
 *.bin
