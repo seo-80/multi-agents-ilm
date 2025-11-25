@@ -20,6 +20,10 @@ from IBD_analysis.src.distance_metrics import compute_f_distance
 from ilm import networks
 
 
+# Global cache for lambdified functions to improve performance in parallel processing
+_LAMBDIFY_CACHE = {}
+
+
 def is_concentric_distribution(distance_matrix):
     """
     Check if the distance matrix shows a concentric distribution.
@@ -54,6 +58,9 @@ def evaluate_f_matrix_symbolic(M, case_name, N_val, m_val, alpha_val):
     """
     Evaluate symbolic F-matrix at specific parameter values.
 
+    This function uses a cache for lambdified functions to speed up repeated
+    evaluations in parallel environments.
+
     Args:
         M: Number of agents
         case_name: "case1", "case2", "case3", or "case4"
@@ -65,20 +72,33 @@ def evaluate_f_matrix_symbolic(M, case_name, N_val, m_val, alpha_val):
     Raises:
         FileNotFoundError: If symbolic results for M and case_name not found
     """
-    # Load symbolic results
-    results = load_results_by_case(M, case_name)
+    cache_key = (M, case_name)
 
-    F_symbolic = results['F_matrix']
+    # Check for cached lambdified functions
+    if cache_key in _LAMBDIFY_CACHE:
+        f_lambda_matrix = _LAMBDIFY_CACHE[cache_key]
+    else:
+        # Load symbolic results from file
+        results = load_results_by_case(M, case_name)
+        F_symbolic = results['F_matrix']
 
-    # Define symbolic variables
-    N_sym, m_sym, alpha_sym = symbols('N m alpha')
+        # Define symbolic variables
+        N_sym, m_sym, alpha_sym = symbols('N m alpha')
 
-    # Evaluate each element
+        # Create and cache lambdified functions for the entire matrix
+        f_lambda_matrix = np.empty((M, M), dtype=object)
+        for i in range(M):
+            for j in range(M):
+                expr = F_symbolic[i, j]
+                f_lambda_matrix[i, j] = lambdify((N_sym, m_sym, alpha_sym), expr, 'numpy')
+
+        _LAMBDIFY_CACHE[cache_key] = f_lambda_matrix
+
+    # Evaluate each element using the lambdified functions
     F_evaluated = np.zeros((M, M), dtype=float)
     for i in range(M):
         for j in range(M):
-            expr = F_symbolic[i, j]
-            f_lambda = lambdify((N_sym, m_sym, alpha_sym), expr, 'numpy')
+            f_lambda = f_lambda_matrix[i, j]
             F_evaluated[i, j] = float(f_lambda(N_val, m_val, alpha_val))
 
     return F_evaluated

@@ -70,7 +70,7 @@ def case_to_simulation_params(case_name):
 
 def load_simulation_f_matrix(M, N, m, alpha, case_name, data_dir='data/naive_simulation/raw'):
     """
-    Load simulation F-matrix (IBD probability) data from similarity_dot files.
+    Load simulation F-matrix (IBD probability) data from mean_f_matrix.npy.
 
     Args:
         M: number of agents
@@ -81,11 +81,8 @@ def load_simulation_f_matrix(M, N, m, alpha, case_name, data_dir='data/naive_sim
         data_dir: base directory for simulation data
 
     Returns:
-        numpy array of shape (time_steps, M, M) containing F-matrices
+        numpy array of shape (M, M) containing mean F-matrix
     """
-    from glob import glob
-    import re
-
     flow_type, nonzero_alpha = case_to_simulation_params(case_name)
     dir_name = get_simulation_dir_name(flow_type, nonzero_alpha, m, M, N, alpha)
 
@@ -94,22 +91,15 @@ def load_simulation_f_matrix(M, N, m, alpha, case_name, data_dir='data/naive_sim
     if not sim_dir.exists():
         raise FileNotFoundError(f"Simulation directory not found: {sim_dir}")
 
-    # Find all similarity_dot_*.npy files
-    similarity_files = sorted(glob(str(sim_dir / 'similarity_dot_*.npy')),
-                             key=lambda x: int(re.search(r'similarity_dot_(\d+)\.npy', x).group(1)))
+    # Load mean_f_matrix.npy
+    mean_f_matrix_file = sim_dir / 'mean_f_matrix.npy'
 
-    if not similarity_files:
-        raise FileNotFoundError(f"No similarity_dot files found in: {sim_dir}")
+    if not mean_f_matrix_file.exists():
+        raise FileNotFoundError(f"mean_f_matrix.npy not found in: {sim_dir}")
 
-    # Load all F-matrices
-    f_matrices = []
-    for f in similarity_files:
-        f_mat = np.load(f)
-        f_matrices.append(f_mat)
+    f_matrix = np.load(mean_f_matrix_file)
 
-    f_matrices = np.array(f_matrices)
-
-    return f_matrices
+    return f_matrix
 
 
 def compute_stationary_f_matrix(f_matrices, burnin_fraction=0.5):
@@ -209,21 +199,15 @@ def compare_ibd_with_simulation(M, N, m, alpha, case_name, verbose=True,
 
     # Load simulation results
     if verbose:
-        print(f"\nLoading simulation F-matrices...")
+        print(f"\nLoading simulation F-matrix (mean)...")
     try:
-        f_matrices_sim = load_simulation_f_matrix(M, N, m, alpha, case_name, data_dir)
+        F_sim = load_simulation_f_matrix(M, N, m, alpha, case_name, data_dir)
         if verbose:
-            print(f"  ✓ Loaded F-matrix data with shape {f_matrices_sim.shape}")
-            print(f"  Time steps: {f_matrices_sim.shape[0]}")
+            print(f"  ✓ Loaded mean F-matrix with shape {F_sim.shape}")
     except FileNotFoundError as e:
         print(f"Error: Simulation data not found")
         print(f"  {e}")
         return None
-
-    # Compute stationary F-matrix from simulation
-    if verbose:
-        print(f"\nComputing stationary F-matrix (burn-in: {burnin_fraction*100}%)...")
-    F_sim = compute_stationary_f_matrix(f_matrices_sim, burnin_fraction)
 
     # Compare results
     if verbose:
@@ -298,7 +282,6 @@ def compare_ibd_with_simulation(M, N, m, alpha, case_name, verbose=True,
     return {
         'F_theory': F_theory,
         'F_simulation': F_sim,
-        'F_timeseries': f_matrices_sim,
         'absolute_difference': diff_f,
         'relative_error': rel_error,
         'max_abs_diff': max_diff,

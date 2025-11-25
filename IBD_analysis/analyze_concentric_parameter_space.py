@@ -27,6 +27,67 @@ from IBD_analysis.src.distance_metrics import compute_f_distance
 from IBD_analysis.src.concentric_analysis import is_concentric_distribution
 
 
+def print_f_matrix(F, N, m, alpha, M, case, label="F-matrix"):
+    """
+    Pretty-print F-matrix with parameter context for debugging.
+
+    Args:
+        F: F-matrix (MxM numpy array)
+        N: Population size
+        m: Coupling strength
+        alpha: Innovation rate
+        M: Number of agents
+        case: Case name (e.g., 'case1')
+        label: Label for the output (default: "F-matrix")
+    """
+    print(f"\n{'='*70}")
+    print(f"{label} ({M}x{M}): {case}")
+    print(f"  Parameters: N={N}, m={m:.6g}, α={alpha:.6g}")
+    print(f"  Diagonal elements:   {np.diag(F)}")
+    print(f"  Off-diagonal mean:   {np.mean(F[~np.eye(M, dtype=bool)]):.6f}")
+    print(f"  Min/Max:             {np.min(F):.6f} / {np.max(F):.6f}")
+    print(f"  Full matrix:")
+
+    # Set print options for clean output
+    with np.printoptions(precision=6, suppress=True, linewidth=100):
+        for i, row in enumerate(F):
+            print(f"    [{i}] {row}")
+
+    print('='*70)
+
+
+def print_distance_matrix(distance_matrix, N, m, alpha, M, case, method, is_concentric, label="Distance matrix"):
+    """
+    Pretty-print distance matrix with parameter context for debugging.
+
+    Args:
+        distance_matrix: Distance matrix (MxM numpy array)
+        N: Population size
+        m: Coupling strength
+        alpha: Innovation rate
+        M: Number of agents
+        case: Case name (e.g., 'case1')
+        method: Distance method (e.g., 'nei', 'gst', '1-F')
+        is_concentric: Boolean indicating if distribution is concentric
+        label: Label for the output (default: "Distance matrix")
+    """
+    print(f"\n{'='*70}")
+    print(f"{label} ({M}x{M}): {case}, method={method}")
+    print(f"  Parameters: N={N}, m={m:.6g}, α={alpha:.6g}")
+    print(f"  Is concentric: {is_concentric}")
+    print(f"  Diagonal elements:   {np.diag(distance_matrix)}")
+    print(f"  Off-diagonal mean:   {np.mean(distance_matrix[~np.eye(M, dtype=bool)]):.6f}")
+    print(f"  Min/Max:             {np.min(distance_matrix):.6f} / {np.max(distance_matrix):.6f}")
+    print(f"  Full matrix:")
+
+    # Set print options for clean output
+    with np.printoptions(precision=6, suppress=True, linewidth=100):
+        for i, row in enumerate(distance_matrix):
+            print(f"    [{i}] {row}")
+
+    print('='*70)
+
+
 def generate_exponential_values(base, powers):
     """
     Generate values as base^power for each power.
@@ -47,13 +108,15 @@ def generate_exponential_values(base, powers):
     return [base ** p for p in powers]
 
 
-def process_single_parameter_combination(args_tuple, cached_f_matrix=None):
+def process_single_parameter_combination(args_tuple, cached_f_matrix=None, print_F=False, print_metrics=False):
     """
     Wrapper function for parallel processing of a single parameter combination.
 
     Args:
         args_tuple: (N, m, alpha, M, case, method, case_configs)
         cached_f_matrix: Pre-loaded F-matrix from cache (if available)
+        print_F: Whether to print F-matrix for debugging (default: False)
+        print_metrics: Whether to print distance matrix for debugging (default: False)
 
     Returns:
         dict: Result dictionary with F-matrix and metrics, or None if failed
@@ -75,9 +138,17 @@ def process_single_parameter_combination(args_tuple, cached_f_matrix=None):
             )
             F_mat = result['F_matrix']
 
+        # Print F-matrix if requested (for debugging)
+        if print_F:
+            print_f_matrix(F_mat, N, m, alpha, M, case)
+
         # Compute distance and concentric judgment (always fresh)
         distance_matrix = compute_f_distance(F_mat, method=method)
         is_concentric = is_concentric_distribution(distance_matrix)
+
+        # Print distance matrix if requested (for debugging)
+        if print_metrics:
+            print_distance_matrix(distance_matrix, N, m, alpha, M, case, method, is_concentric)
 
         # Build result with F-matrix
         result_dict = {
@@ -117,6 +188,11 @@ def parameter_sweep_concentric(
     alpha_base=2,
     alpha_powers=range(-15, -5),  # [2^-15, ..., 2^-6]
 
+    # alpha_per_data parameters (alternative to alpha parameters)
+    use_alpha_per_data=False,
+    alpha_per_data_base=2,
+    alpha_per_data_powers=None,
+
     # Model parameters
     M_values=[3],  # Support general M, but default to 3
     cases=['case1', 'case2', 'case3', 'case4'],
@@ -127,6 +203,8 @@ def parameter_sweep_concentric(
     use_cache=False,
     cache_dir='IBD_analysis/results/f_matrix_cache',
     verbose=False,
+    print_F=False,
+    print_metrics=False,
     n_workers=None,
 
     # Output
@@ -139,6 +217,8 @@ def parameter_sweep_concentric(
         N_base, N_powers: N = N_base^power for power in N_powers
         m_base, m_powers: m = m_base^power for power in m_powers
         alpha_base, alpha_powers: alpha = alpha_base^power for power in alpha_powers
+        use_alpha_per_data: If True, use alpha_per_data mode (alpha = alpha_per_data * N)
+        alpha_per_data_base, alpha_per_data_powers: alpha_per_data = alpha_per_data_base^power (only if use_alpha_per_data=True)
         M_values: List of M values to test
         cases: List of case names
         distance_methods: List of distance metrics
@@ -146,6 +226,8 @@ def parameter_sweep_concentric(
         use_cache: Use F-matrix cache to avoid recomputation
         cache_dir: Directory for F-matrix cache
         verbose: Print detailed progress
+        print_F: Print all F-matrices for debugging (default: False)
+        print_metrics: Print all distance matrices for debugging (default: False)
         n_workers: Number of parallel workers (default: CPU count)
         output_dir: Output directory for results
 
@@ -166,13 +248,25 @@ def parameter_sweep_concentric(
     # Generate parameter values
     N_values = generate_exponential_values(N_base, N_powers)
     m_values = generate_exponential_values(m_base, m_powers)
-    alpha_values = generate_exponential_values(alpha_base, alpha_powers)
+
+    if use_alpha_per_data:
+        # Generate alpha_per_data values and store them
+        # alpha will be computed as alpha = alpha_per_data * N for each (N, alpha_per_data) pair
+        alpha_per_data_values = generate_exponential_values(alpha_per_data_base, alpha_per_data_powers)
+        alpha_values = None  # Not directly used in this mode
+    else:
+        alpha_values = generate_exponential_values(alpha_base, alpha_powers)
+        alpha_per_data_values = None
 
     if verbose:
         print(f"Parameter ranges:")
         print(f"  N: {len(N_values)} values from {min(N_values):.6g} to {max(N_values):.6g}")
         print(f"  m: {len(m_values)} values from {min(m_values):.6g} to {max(m_values):.6g}")
-        print(f"  α: {len(alpha_values)} values from {min(alpha_values):.6g} to {max(alpha_values):.6g}")
+        if use_alpha_per_data:
+            print(f"  α/N (alpha_per_data): {len(alpha_per_data_values)} values from {min(alpha_per_data_values):.6g} to {max(alpha_per_data_values):.6g}")
+            print(f"  α will be computed as α = (α/N) × N for each combination")
+        else:
+            print(f"  α: {len(alpha_values)} values from {min(alpha_values):.6g} to {max(alpha_values):.6g}")
         print(f"  M: {M_values}")
         print(f"  Cases: {cases}")
         print(f"  Distance methods: {distance_methods}")
@@ -259,7 +353,17 @@ def parameter_sweep_concentric(
                 print(f"\nCase: {case}")
 
             # Generate parameter combinations for this case
-            param_combinations = list(product(N_values, m_values, alpha_values))
+            if use_alpha_per_data:
+                # Generate combinations of (N, m, alpha_per_data), then compute alpha = alpha_per_data * N
+                param_combinations = []
+                alpha_per_data_map = {}  # Map (N, alpha) -> alpha_per_data for later use
+                for N, m, apd in product(N_values, m_values, alpha_per_data_values):
+                    alpha = apd * N
+                    param_combinations.append((N, m, alpha))
+                    alpha_per_data_map[(N, alpha)] = apd
+            else:
+                param_combinations = list(product(N_values, m_values, alpha_values))
+                alpha_per_data_map = None
 
             if use_cache:
                 # Load cached F-matrices
@@ -287,9 +391,10 @@ def parameter_sweep_concentric(
 
                     # Compute in parallel
                     new_results = []
+                    process_func = partial(process_single_parameter_combination, print_F=print_F, print_metrics=print_metrics)
                     with mp.Pool(processes=n_workers) as pool:
                         for result in tqdm(
-                            pool.imap(process_single_parameter_combination, compute_args),
+                            pool.imap(process_func, compute_args),
                             total=len(compute_args),
                             desc=f"  Computing F-matrices ({case})",
                             disable=not verbose
@@ -330,9 +435,17 @@ def parameter_sweep_concentric(
                         N, m, alpha = row['N'], row['m'], row['alpha']
                         F_mat = columns_to_f_matrix(row, M)
 
+                        # Print F-matrix if requested (for debugging)
+                        if print_F:
+                            print_f_matrix(F_mat, N, m, alpha, M, case)
+
                         # Compute distance and concentric
                         distance_matrix = compute_f_distance(F_mat, method=method)
                         is_concentric = is_concentric_distribution(distance_matrix)
+
+                        # Print distance matrix if requested (for debugging)
+                        if print_metrics:
+                            print_distance_matrix(distance_matrix, N, m, alpha, M, case, method, is_concentric)
 
                         result = {
                             'N': N, 'm': m, 'alpha': alpha, 'M': M,
@@ -344,6 +457,9 @@ def parameter_sweep_concentric(
                             'F_min': np.min(F_mat),
                             'F_max': np.max(F_mat),
                         }
+                        # Add alpha_per_data if in that mode
+                        if use_alpha_per_data and alpha_per_data_map is not None:
+                            result['alpha_per_data'] = alpha_per_data_map.get((N, alpha), alpha / N)
                         results.append(result)
 
             else:
@@ -357,27 +473,39 @@ def parameter_sweep_concentric(
                 if verbose:
                     print(f"  Computing {len(process_args)} combinations...")
 
+                process_func = partial(process_single_parameter_combination, print_F=print_F, print_metrics=print_metrics)
                 with mp.Pool(processes=n_workers) as pool:
                     for result in tqdm(
-                        pool.imap(process_single_parameter_combination, process_args),
+                        pool.imap(process_func, process_args),
                         total=len(process_args),
                         desc=f"  {case}",
                         disable=not verbose
                     ):
                         if result is not None:
+                            # Add alpha_per_data if in that mode
+                            if use_alpha_per_data and alpha_per_data_map is not None:
+                                N, alpha = result['N'], result['alpha']
+                                result['alpha_per_data'] = alpha_per_data_map.get((N, alpha), alpha / N)
                             results.append(result)
 
     # Create DataFrame
     df = pd.DataFrame(results)
 
+    # Add alpha_per_data column if not already present
+    if 'alpha_per_data' not in df.columns:
+        df['alpha_per_data'] = df['alpha'] / df['N']
+
     # Add log-transformed parameter columns for easier plotting
     df['log2_N'] = np.log2(df['N'])
     df['log2_m'] = np.log2(df['m'])
     df['log2_alpha'] = np.log2(df['alpha'])
+    df['log2_alpha_per_data'] = np.log2(df['alpha_per_data'])
 
     # Save results
     os.makedirs(output_dir, exist_ok=True)
-    csv_path = os.path.join(output_dir, 'concentric_parameter_sweep.csv')
+    # Add suffix to filename if using alpha_per_data mode
+    csv_filename = 'concentric_parameter_sweep_alpha_per_data.csv' if use_alpha_per_data else 'concentric_parameter_sweep.csv'
+    csv_path = os.path.join(output_dir, csv_filename)
     df.to_csv(csv_path, index=False)
 
     if verbose:
@@ -388,7 +516,8 @@ def parameter_sweep_concentric(
     return df
 
 
-def plot_concentric_heatmaps(df, output_dir='IBD_analysis/results/concentric_analysis'):
+def plot_concentric_heatmaps(df, output_dir='IBD_analysis/results/concentric_analysis', use_alpha_per_data=False,
+                            subplot_param='m', y_axis_param='alpha', x_axis_param='N'):
     """
     Plot heatmaps showing where concentric distribution occurs.
 
@@ -397,14 +526,48 @@ def plot_concentric_heatmaps(df, output_dir='IBD_analysis/results/concentric_ana
     - case (case1, case2, case3, case4)
     - distance_method
 
-    Each plot contains subplots for different m values (side by side).
-    Each subplot has X-axis=N, Y-axis=alpha.
+    Each plot contains subplots based on subplot_param, with axes determined by y_axis_param and x_axis_param.
 
     Args:
         df: Results DataFrame
         output_dir: Output directory
+        use_alpha_per_data: If True, use alpha_per_data mode
+        subplot_param: Parameter for creating subplots ('m', 'alpha', 'N')
+        y_axis_param: Parameter for Y-axis ('m', 'alpha', 'N')
+        x_axis_param: Parameter for X-axis ('m', 'alpha', 'N')
     """
     os.makedirs(output_dir, exist_ok=True)
+
+    # Validation: ensure parameters are unique
+    params = [subplot_param, y_axis_param, x_axis_param]
+    if len(params) != len(set(params)):
+        raise ValueError("subplot_param, y_axis_param, and x_axis_param must be different")
+
+    # Parameter to column name mapping
+    def get_column_name(param, use_alpha_per_data):
+        if param == 'alpha':
+            return 'log2_alpha_per_data' if use_alpha_per_data else 'log2_alpha'
+        elif param == 'alpha_per_data':
+            return 'log2_alpha_per_data'
+        elif param == 'm':
+            return 'log2_m'
+        elif param == 'N':
+            return 'log2_N'
+        else:
+            raise ValueError(f"Unknown parameter: {param}")
+
+    # Get column names for axes
+    subplot_col = get_column_name(subplot_param, use_alpha_per_data)
+    y_col = get_column_name(y_axis_param, use_alpha_per_data)
+    x_col = get_column_name(x_axis_param, use_alpha_per_data)
+
+    # Label mapping for axis labels
+    label_map = {
+        'N': 'N',
+        'm': 'm',
+        'alpha': 'α/N' if use_alpha_per_data else 'α',
+        'alpha_per_data': 'α/N'
+    }
 
     # Get unique values
     M_values = sorted(df['M'].unique())
@@ -420,38 +583,44 @@ def plot_concentric_heatmaps(df, output_dir='IBD_analysis/results/concentric_ana
         if len(data) == 0:
             continue
 
-        # Get unique m values
-        m_vals = sorted(data['m'].unique())
-        n_m = len(m_vals)
+        # Get unique values for subplot parameter
+        subplot_raw_col = subplot_col.replace('log2_', '')
+        subplot_vals = sorted(data[subplot_raw_col].unique())
+        n_subplots = len(subplot_vals)
 
-        if n_m == 0:
+        if n_subplots == 0:
             continue
 
-        # Create subplots (one for each m value)
-        fig, axes = plt.subplots(1, n_m, figsize=(6*n_m, 5))
-        if n_m == 1:
+        # Create subplots (one for each subplot_param value)
+        fig, axes = plt.subplots(1, n_subplots, figsize=(6*n_subplots, 5))
+        if n_subplots == 1:
             axes = [axes]
 
-        for idx, m_val in enumerate(m_vals):
+        for idx, subplot_val in enumerate(subplot_vals):
             ax = axes[idx]
 
-            # Pivot table for heatmap (N vs alpha)
-            subset = data[data['m'] == m_val]
+            # Filter data for this subplot
+            subset = data[data[subplot_raw_col] == subplot_val]
+
+            # Create pivot table with dynamic axes
             pivot = subset.pivot_table(
                 values='is_concentric',
-                index='log2_alpha',  # Y-axis
-                columns='log2_N',    # X-axis
-                aggfunc='first'
+                index=y_col,      # Dynamic Y-axis
+                columns=x_col,    # Dynamic X-axis
+                aggfunc='max'  # Use max in case of duplicates (True takes precedence)
             )
 
             if pivot.empty:
                 ax.text(0.5, 0.5, 'No data', ha='center', va='center')
                 continue
 
+            # Convert to float and handle NaN values
+            pivot_values = pivot.values.astype(float)
+
             # Plot heatmap with discrete colormap
             # Use discrete colors: green for 0 (not concentric), red for 1 (concentric)
             cmap = ListedColormap(['#90EE90', '#FF6B6B'])  # Light green, light red
-            im = ax.imshow(pivot.values, cmap=cmap, aspect='auto',
+            im = ax.imshow(pivot_values, cmap=cmap, aspect='auto',
                           origin='lower', vmin=0, vmax=1, interpolation='nearest')
 
             # Labels
@@ -462,12 +631,25 @@ def plot_concentric_heatmaps(df, output_dir='IBD_analysis/results/concentric_ana
             ax.set_xticklabels([f'2^{int(x)}' for x in pivot.columns], rotation=45, ha='right')
             ax.set_yticklabels([f'2^{int(y)}' for y in pivot.index])
 
-            ax.set_xlabel('N (population size)')
-            ax.set_ylabel('α (innovation rate)')
+            # Set axis labels dynamically
+            ax.set_xlabel(label_map[x_axis_param])
+            ax.set_ylabel(label_map[y_axis_param])
 
-            # Title with m value
-            m_log2 = int(np.log2(m_val))
-            ax.set_title(f'm=2^{m_log2}={m_val:.6f}')
+            # Set subplot title dynamically
+            subplot_label = label_map[subplot_param]
+            if subplot_param == 'm':
+                subplot_log2 = int(np.log2(subplot_val))
+                ax.set_title(f'{subplot_label}=2^{subplot_log2}={subplot_val:.6f}')
+            else:
+                # For N and alpha, show log2 value if it's a power of 2
+                try:
+                    subplot_log2 = int(np.log2(subplot_val))
+                    if 2**subplot_log2 == subplot_val:
+                        ax.set_title(f'{subplot_label}=2^{subplot_log2}')
+                    else:
+                        ax.set_title(f'{subplot_label}={subplot_val:.6g}')
+                except:
+                    ax.set_title(f'{subplot_label}={subplot_val:.6g}')
 
             # Colorbar
             cbar = plt.colorbar(im, ax=ax, ticks=[0, 1])
@@ -478,23 +660,32 @@ def plot_concentric_heatmaps(df, output_dir='IBD_analysis/results/concentric_ana
         plt.tight_layout()
 
         # Save with hierarchical directory structure
-        subdir = os.path.join(output_dir, 'concentric_heatmap', f'M{M_val}', method)
+        # Build plot configuration string for directory name
+        y_label = 'alpha_per_data' if (y_axis_param == 'alpha' and use_alpha_per_data) else y_axis_param
+        plot_config = f"Y-{y_label}_X-{x_axis_param}_subplots-{subplot_param}"
+
+        # Add alpha_per_data suffix if using that mode but Y-axis is not alpha
+        if use_alpha_per_data and y_axis_param != 'alpha':
+            plot_config += "_alpha_per_data"
+
+        subdir = os.path.join(output_dir, 'concentric_heatmap', plot_config, f'M{M_val}', method)
         os.makedirs(subdir, exist_ok=True)
         filename = f'{case}.png'
         filepath = os.path.join(subdir, filename)
         plt.savefig(filepath, dpi=150, bbox_inches='tight')
         plt.close()
 
-        print(f"Saved: concentric_heatmap/M{M_val}/{method}/{filename}")
+        print(f"Saved: concentric_heatmap/{plot_config}/M{M_val}/{method}/{filename}")
 
 
-def plot_summary_statistics(df, output_dir='IBD_analysis/results/concentric_analysis'):
+def plot_summary_statistics(df, output_dir='IBD_analysis/results/concentric_analysis', use_alpha_per_data=False):
     """
     Plot summary statistics of concentric analysis.
 
     Args:
         df: Results DataFrame
         output_dir: Output directory
+        use_alpha_per_data: If True, use alpha_per_data suffix in filenames
     """
     os.makedirs(output_dir, exist_ok=True)
 
@@ -515,13 +706,20 @@ def plot_summary_statistics(df, output_dir='IBD_analysis/results/concentric_anal
     plt.xticks(rotation=0)
     plt.tight_layout()
 
-    plt.savefig(os.path.join(output_dir, 'concentric_rate_summary.png'), dpi=150)
+    suffix = '_alpha_per_data' if use_alpha_per_data else ''
+    filename = f'concentric_rate_summary{suffix}.png'
+    plt.savefig(os.path.join(output_dir, filename), dpi=150)
     plt.close()
 
-    print("Saved: concentric_rate_summary.png")
+    print(f"Saved: {filename}")
 
     # 2. Concentric rate vs parameters
-    for param in ['N', 'm', 'alpha']:
+    # Include alpha_per_data only if using alpha_per_data mode
+    params = ['N', 'm', 'alpha']
+    if use_alpha_per_data and 'alpha_per_data' in df.columns and df['alpha_per_data'].nunique() > 1:
+        params.append('alpha_per_data')
+
+    for param in params:
         fig, ax = plt.subplots(figsize=(10, 6))
 
         for case in df['case'].unique():
@@ -530,18 +728,28 @@ def plot_summary_statistics(df, output_dir='IBD_analysis/results/concentric_anal
 
             ax.plot(grouped.index, grouped.values, marker='o', label=case)
 
-        ax.set_xlabel(param)
+        # Set label with proper formatting
+        xlabel_map = {
+            'N': 'N',
+            'm': 'm',
+            'alpha': 'α',
+            'alpha_per_data': 'α/N'
+        }
+        xlabel = xlabel_map.get(param, param)
+
+        ax.set_xlabel(xlabel)
         ax.set_ylabel('Concentric rate')
         ax.set_xscale('log', base=2)
-        ax.set_title(f'Concentric rate vs {param}')
+        ax.set_title(f'Concentric rate vs {xlabel}')
         ax.legend()
         ax.grid(True, alpha=0.3)
         plt.tight_layout()
 
-        plt.savefig(os.path.join(output_dir, f'concentric_vs_{param}.png'), dpi=150)
+        filename = f'concentric_vs_{param}{suffix}.png'
+        plt.savefig(os.path.join(output_dir, filename), dpi=150)
         plt.close()
 
-        print(f"Saved: concentric_vs_{param}.png")
+        print(f"Saved: {filename}")
 
 
 def main():
@@ -567,6 +775,12 @@ def main():
                        help='Base for alpha values (default: 2)')
     parser.add_argument('--alpha-powers', type=str, default='-15:5',
                        help='Range for alpha powers as start:stop (default: -15:-5)')
+
+    # alpha_per_data parameters (mutually exclusive with --alpha-powers)
+    parser.add_argument('--alpha-per-data-base', type=float, default=2,
+                       help='Base for alpha_per_data values (default: 2)')
+    parser.add_argument('--alpha-per-data-powers', type=str, default=None,
+                       help='Range for alpha_per_data powers as start:stop (e.g., -5:-2). If specified, --alpha-powers will be ignored and alpha = alpha_per_data * N')
 
     # Model parameters
     parser.add_argument('--M', type=int, nargs='+', default=[3],
@@ -597,6 +811,21 @@ def main():
                        help='Skip plotting')
     parser.add_argument('--verbose', action='store_true',
                        help='Verbose output')
+    parser.add_argument('--print-F', action='store_true',
+                       help='Print all F-matrices for debugging (useful for checking N=1 behavior)')
+    parser.add_argument('--print-metrics', action='store_true',
+                       help='Print all distance matrices for debugging')
+
+    # Plot configuration options
+    parser.add_argument('--subplot-param', type=str, default='m',
+                       choices=['m', 'alpha', 'N'],
+                       help='Parameter for subplots in heatmaps (default: m)')
+    parser.add_argument('--y-axis-param', type=str, default='alpha',
+                       choices=['m', 'alpha', 'N'],
+                       help='Parameter for Y-axis in heatmaps (default: alpha)')
+    parser.add_argument('--x-axis-param', type=str, default='N',
+                       choices=['m', 'alpha', 'N'],
+                       help='Parameter for X-axis in heatmaps (default: N)')
 
     args = parser.parse_args()
 
@@ -615,7 +844,19 @@ def main():
 
     N_powers = parse_range(args.N_powers)
     m_powers = parse_range(args.m_powers)
-    alpha_powers = parse_range(args.alpha_powers)
+
+    # Determine whether to use alpha_per_data mode
+    use_alpha_per_data = args.alpha_per_data_powers is not None
+
+    if use_alpha_per_data:
+        alpha_per_data_powers = parse_range(args.alpha_per_data_powers)
+        alpha_powers = None  # Not used in alpha_per_data mode
+        if args.verbose:
+            print("Using alpha_per_data mode: alpha = alpha_per_data * N")
+            print(f"  alpha_per_data will be swept using powers: {list(alpha_per_data_powers)}")
+    else:
+        alpha_powers = parse_range(args.alpha_powers)
+        alpha_per_data_powers = None
 
     # Run parameter sweep
     df = parameter_sweep_concentric(
@@ -625,6 +866,9 @@ def main():
         m_powers=m_powers,
         alpha_base=args.alpha_base,
         alpha_powers=alpha_powers,
+        use_alpha_per_data=use_alpha_per_data,
+        alpha_per_data_base=args.alpha_per_data_base,
+        alpha_per_data_powers=alpha_per_data_powers,
         M_values=args.M,
         cases=args.cases,
         distance_methods=args.methods,
@@ -632,6 +876,8 @@ def main():
         use_cache=args.use_cache,
         cache_dir=args.cache_dir,
         verbose=args.verbose,
+        print_F=args.print_F,
+        print_metrics=args.print_metrics,
         n_workers=args.workers,
         output_dir=args.output_dir
     )
@@ -639,8 +885,15 @@ def main():
     # Plot results
     if not args.no_plots:
         print("\nGenerating plots...")
-        plot_concentric_heatmaps(df, args.output_dir)
-        plot_summary_statistics(df, args.output_dir)
+        plot_concentric_heatmaps(
+            df,
+            args.output_dir,
+            use_alpha_per_data,
+            subplot_param=args.subplot_param,
+            y_axis_param=args.y_axis_param,
+            x_axis_param=args.x_axis_param
+        )
+        plot_summary_statistics(df, args.output_dir, use_alpha_per_data)
 
     print("\nAnalysis complete!")
     print(f"Results directory: {args.output_dir}")

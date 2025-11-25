@@ -28,12 +28,13 @@ in the symbolic computation.
 """
 
 import sympy
-from sympy import symbols, Matrix, simplify, factor, cancel, latex, solve, Eq
+from sympy import symbols, Matrix, simplify, factor, cancel, latex, solve, Eq, logcombine
 import os
 import pickle
 from datetime import datetime
 from typing import List, Dict, Any, Tuple
 import multiprocessing as mp
+from tqdm import tqdm
 
 
 # ============================================================================
@@ -332,6 +333,84 @@ def compute_f_matrix_stationary(M: int = 3,
 
     case_name = get_case_name(center_prestige, centralized_neologism_creation)
 
+    # Check if final results already exist
+    final_results_path = os.path.join(output_dir, f"M{M}_{case_name}.pkl")
+    if os.path.exists(final_results_path):
+        if verbose:
+            print(f"Final results already exist: {final_results_path}")
+            print(f"Loading existing results...")
+        results = load_results(final_results_path)
+        # Always regenerate MD file (in case format has been updated)
+        write_results_to_md(M, case_name, results['F_matrix'], results['metadata'], output_dir)
+        return results['F_matrix'], results['metadata']
+
+    # Check for checkpoint to resume from
+    checkpoint_data = _load_checkpoint(M, case_name)
+    if checkpoint_data is not None:
+        # Resume from checkpoint - skip to simplification phase
+        if verbose:
+            print("="*80)
+            print(f"F-Matrix Stationary State - Resuming from Checkpoint")
+            print("="*80)
+            print(f"\nCase: {case_name.upper()}")
+            print(f"Parameters: M={M}, center_prestige={center_prestige}, "
+                  f"centralized_neologism_creation={centralized_neologism_creation}\n")
+
+        # Extract checkpoint data
+        solution_by_var = checkpoint_data['solution_by_var']
+        F_symbolic = checkpoint_data['F_symbolic']
+        var_map = checkpoint_data['var_map']
+        unique_vars = checkpoint_data['unique_vars']
+        metadata = checkpoint_data['metadata']
+
+        # Determine number of workers
+        if n_workers is None:
+            n_workers = mp.cpu_count()
+
+        # Jump to simplification phase
+        if verbose:
+            print("\n" + "="*80)
+            print("PHASE 3: Simplifying solution expressions")
+            print("="*80)
+            print(f"Using {n_workers} worker(s)...\n")
+
+        F_solution = sympy.zeros(M, M)
+
+        if n_workers == 1:
+            # Sequential processing with progress bar
+            positions = [(i, j) for i in range(M) for j in range(M)]
+            for i, j in tqdm(positions, desc="Simplifying F-matrix", unit="element"):
+                var_name = var_map[(i, j)]
+                F_solution[i, j] = simplify(solution_by_var[var_name])
+        else:
+            # Parallel processing
+            f_args = [
+                (i, j, var_map[(i, j)], solution_by_var, unique_vars)
+                for i in range(M) for j in range(M)
+            ]
+
+            with mp.Pool(processes=n_workers) as pool:
+                results = list(tqdm(pool.imap(_simplify_solution_element, f_args),
+                                    total=M*M, desc="Simplifying F-matrix", unit="element"))
+
+            for i, j, simplified_expr in results:
+                F_solution[i, j] = simplified_expr
+
+        if verbose:
+            print("\nSolution simplified!\n")
+
+        # Save results
+        save_results(M, case_name, F_solution, metadata, output_dir)
+        write_results_to_md(M, case_name, F_solution, metadata, output_dir)
+
+        if verbose:
+            print("="*80)
+            print("Computation complete!")
+            print("="*80)
+
+        return F_solution, metadata
+
+    # No checkpoint - start from beginning
     if verbose:
         print("="*80)
         print(f"F-Matrix Stationary State - Symbolic Computation")
@@ -403,32 +482,26 @@ def compute_f_matrix_stationary(M: int = 3,
         print("Building D matrix (diagonal mutation matrix)...")
     D = Matrix.diag(*[1 - mu for mu in mu_vec])
 
-    if verbose:
-        print("Computing G = W D F D W^T...")
-
     # Determine number of workers
     if n_workers is None:
         n_workers = mp.cpu_count()
 
     # Simplify G (this might take time)
     if verbose:
-        print("Simplifying G matrix elements...")
-        if n_workers == 1:
-            print("  Using sequential processing...")
-        else:
-            print(f"  Using {n_workers} parallel workers...")
+        print("\n" + "="*80)
+        print("PHASE 1: Computing and simplifying G-matrix")
+        print("="*80)
+        print(f"Computing G = W D F D W^T...")
+        print(f"Using {n_workers} worker(s)...\n")
 
     G_simplified = sympy.zeros(M, M)
 
     if n_workers == 1:
-        # Sequential processing
-        # Still compute G for progress tracking
+        # Sequential processing with progress bar
         G = W * D * F_symbolic * D * W.T
-        for i in range(M):
-            for j in range(M):
-                if verbose and (i * M + j) % 5 == 0:
-                    print(f"  Simplifying G[{i},{j}]... ({i*M+j+1}/{M*M})")
-                G_simplified[i, j] = simplify(G[i, j])
+        positions = [(i, j) for i in range(M) for j in range(M)]
+        for i, j in tqdm(positions, desc="Simplifying G-matrix", unit="element"):
+            G_simplified[i, j] = simplify(G[i, j])
     else:
         # Parallel processing - avoid computing G in parent process
         # Prepare arguments for workers
@@ -437,16 +510,17 @@ def compute_f_matrix_stationary(M: int = 3,
             for i in range(M) for j in range(M)
         ]
 
-        # Process in parallel
+        # Process in parallel with progress bar
         with mp.Pool(processes=n_workers) as pool:
-            results = pool.map(_simplify_G_element, g_args)
+            results = list(tqdm(pool.imap(_simplify_G_element, g_args),
+                                total=M*M, desc="Simplifying G-matrix", unit="element"))
 
         # Reconstruct G_simplified from results
         for i, j, simplified_expr in results:
             G_simplified[i, j] = simplified_expr
 
-        if verbose:
-            print(f"  Completed {M*M} elements")
+    if verbose:
+        print(f"G-matrix computation complete!\n")
 
     # Set up equations
     if verbose:
@@ -485,8 +559,10 @@ def compute_f_matrix_stationary(M: int = 3,
 
     # Solve the system
     if verbose:
-        print("Solving system of equations...")
-        print("(This may take several minutes depending on M and model complexity...)")
+        print("\n" + "="*80)
+        print("PHASE 2: Solving system of equations")
+        print("="*80)
+        print("(This may take several minutes depending on M and model complexity...)\n")
 
     solution = solve(unique_equations, list(f_vars_dict.values()), dict=True)
 
@@ -502,45 +578,10 @@ def compute_f_matrix_stationary(M: int = 3,
     # Convert solution dict to use variable names as keys (for easier pickling)
     solution_by_var = {var_name: solution[sym] for var_name, sym in f_vars_dict.items()}
 
-    # Build final F-matrix with solutions
     if verbose:
-        print("\nSimplifying solutions...")
-        if n_workers == 1:
-            print("  Using sequential processing...")
-        else:
-            print(f"  Using {n_workers} parallel workers...")
+        print("System solved successfully!\n")
 
-    F_solution = sympy.zeros(M, M)
-
-    if n_workers == 1:
-        # Sequential processing
-        for i in range(M):
-            for j in range(M):
-                var_name = var_map[(i, j)]
-                F_solution[i, j] = simplify(solution_by_var[var_name])
-    else:
-        # Parallel processing
-        # Prepare arguments for workers
-        f_args = [
-            (i, j, var_map[(i, j)], solution_by_var, unique_vars)
-            for i in range(M) for j in range(M)
-        ]
-
-        # Process in parallel
-        with mp.Pool(processes=n_workers) as pool:
-            results = pool.map(_simplify_solution_element, f_args)
-
-        # Reconstruct F_solution from results
-        for i, j, simplified_expr in results:
-            F_solution[i, j] = simplified_expr
-
-        if verbose:
-            print(f"  Completed {M*M} elements")
-
-    if verbose:
-        print("Solution found and simplified!\n")
-
-    # Prepare metadata
+    # Prepare metadata for checkpoint
     metadata = {
         'M': M,
         'center_prestige': center_prestige,
@@ -553,7 +594,50 @@ def compute_f_matrix_stationary(M: int = 3,
         'timestamp': datetime.now().isoformat(),
     }
 
-    # Save results
+    # Save checkpoint after solve completes
+    if verbose:
+        print("Saving checkpoint...")
+    _save_checkpoint(M, case_name, solution_by_var, F_symbolic, var_map,
+                     unique_vars, f_vars_dict, metadata)
+    if verbose:
+        print()
+
+    # Build final F-matrix with solutions
+    if verbose:
+        print("\n" + "="*80)
+        print("PHASE 3: Simplifying solution expressions")
+        print("="*80)
+        print(f"Using {n_workers} worker(s)...\n")
+
+    F_solution = sympy.zeros(M, M)
+
+    if n_workers == 1:
+        # Sequential processing with progress bar
+        positions = [(i, j) for i in range(M) for j in range(M)]
+        for i, j in tqdm(positions, desc="Simplifying F-matrix", unit="element"):
+            var_name = var_map[(i, j)]
+            F_solution[i, j] = simplify(solution_by_var[var_name])
+    else:
+        # Parallel processing
+        # Prepare arguments for workers
+        f_args = [
+            (i, j, var_map[(i, j)], solution_by_var, unique_vars)
+            for i in range(M) for j in range(M)
+        ]
+
+        # Process in parallel with progress bar
+        with mp.Pool(processes=n_workers) as pool:
+            results = list(tqdm(pool.imap(_simplify_solution_element, f_args),
+                                total=M*M, desc="Simplifying F-matrix", unit="element"))
+
+        # Reconstruct F_solution from results
+        for i, j, simplified_expr in results:
+            F_solution[i, j] = simplified_expr
+
+    if verbose:
+        print("\nSolution simplified!\n")
+
+    # Save results (metadata was already prepared before checkpoint save)
     save_results(M, case_name, F_solution, metadata, output_dir)
     write_results_to_md(M, case_name, F_solution, metadata, output_dir)
 
@@ -568,6 +652,83 @@ def compute_f_matrix_stationary(M: int = 3,
 # ============================================================================
 # 3. Output Functions
 # ============================================================================
+
+def _get_checkpoint_path(M: int, case_name: str) -> str:
+    """
+    Get the checkpoint file path for a given M and case.
+
+    Args:
+        M: Number of agents
+        case_name: Case identifier
+
+    Returns:
+        Path to checkpoint file
+    """
+    script_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    checkpoint_dir = os.path.join(script_dir, "checkpoints", f"M{M}")
+    os.makedirs(checkpoint_dir, exist_ok=True)
+    return os.path.join(checkpoint_dir, f"{case_name}_solved.pkl")
+
+
+def _save_checkpoint(M: int, case_name: str, solution_by_var: Dict,
+                     F_symbolic: Matrix, var_map: Dict, unique_vars: List,
+                     f_vars_dict: Dict, metadata: Dict):
+    """
+    Save checkpoint after solve() completes.
+
+    This allows resumption from the simplification phase if computation is interrupted.
+
+    Args:
+        M: Number of agents
+        case_name: Case identifier
+        solution_by_var: Solution dictionary mapping variable names to expressions
+        F_symbolic: Symbolic F-matrix with variable placeholders
+        var_map: Symmetry mapping dictionary
+        unique_vars: List of unique variable names
+        f_vars_dict: Dictionary mapping variable names to symbols
+        metadata: Metadata dictionary
+    """
+    checkpoint_path = _get_checkpoint_path(M, case_name)
+
+    checkpoint_data = {
+        'solution_by_var': solution_by_var,
+        'F_symbolic': F_symbolic,
+        'var_map': var_map,
+        'unique_vars': unique_vars,
+        'f_vars_dict': f_vars_dict,
+        'metadata': metadata,
+    }
+
+    with open(checkpoint_path, 'wb') as f:
+        pickle.dump(checkpoint_data, f)
+
+    print(f"Checkpoint saved to: {checkpoint_path}")
+
+
+def _load_checkpoint(M: int, case_name: str) -> Dict:
+    """
+    Load checkpoint if it exists.
+
+    Args:
+        M: Number of agents
+        case_name: Case identifier
+
+    Returns:
+        Checkpoint data dictionary, or None if checkpoint doesn't exist
+    """
+    checkpoint_path = _get_checkpoint_path(M, case_name)
+
+    if not os.path.exists(checkpoint_path):
+        return None
+
+    with open(checkpoint_path, 'rb') as f:
+        checkpoint_data = pickle.load(f)
+
+    print(f"Checkpoint loaded from: {checkpoint_path}")
+    print(f"  Resuming from simplification phase...")
+
+    return checkpoint_data
+
 
 def save_results(M: int, case_name: str, F_matrix: Matrix,
                 metadata: Dict, output_dir: str):
@@ -785,7 +946,134 @@ def write_results_to_md(M: int, case_name: str, F_matrix: Matrix,
             for j in range(M):
                 f.write(f"$$F_{{{i+1},{j+1}}} = {latex(F_matrix[i, j])}$$\n\n")
 
+        # Nei's Standard Distance Matrix
+        f.write("## Nei's Standard Distance Matrix (Symbolic)\n\n")
+        f.write("Nei's standard genetic distance formula:\n\n")
+        f.write("$$D_{ij} = -\\ln\\left(\\frac{F_{ij}}{\\sqrt{F_{ii} \\cdot F_{jj}}}\\right)$$\n\n")
+
+        # Compute Nei's distance matrix
+        D_matrix = sympy.zeros(M, M)
+        for i in range(M):
+            for j in range(M):
+                if i == j:
+                    D_matrix[i, j] = sympy.Integer(0)
+                else:
+                    # D[i,j] = -ln(F[i,j] / sqrt(F[i,i] * F[j,j]))
+                    D_matrix[i, j] = -sympy.ln(F_matrix[i, j] / sympy.sqrt(F_matrix[i, i] * F_matrix[j, j]))
+
+        # Write distance matrix in LaTeX format
+        f.write("$$\n")
+        f.write("D = \\begin{bmatrix}\n")
+        for i in range(M):
+            row_elements = [latex(D_matrix[i, j]) for j in range(M)]
+            row_str = " & ".join(row_elements)
+            if i < M - 1:
+                f.write(f"{row_str} \\\\\n")
+            else:
+                f.write(f"{row_str}\n")
+        f.write("\\end{bmatrix}\n")
+        f.write("$$\n\n")
+
+        # Distance Differences for Concentric Analysis
+        center = M // 2
+        f.write("## Distance Differences for Concentric Analysis\n\n")
+        f.write(f"For concentric distribution detection, we compute the difference between:\n")
+        f.write(f"- Distance from left-side agent i (i < {center}) to center agent ({center})\n")
+        f.write(f"- Distance from left-side agent i to right-side agent j (j > {center})\n\n")
+        f.write(f"If $D_{{i,{center}}} - D_{{i,j}} < 0$, agent i is closer to the opposite-side agent j than to the center, indicating a concentric pattern.\n\n")
+
+        for i in range(center):
+            f.write(f"### Agent {i} (left side)\n\n")
+            for j in range(center + 1, M):
+                diff = D_matrix[i, center] - D_matrix[i, j]
+                # Combine logarithms into a single log expression
+                diff = logcombine(diff, force=True)
+                diff = simplify(diff)
+                f.write(f"$$D_{{{i},{center}}} - D_{{{i},{j}}} = {latex(diff)}$$\n\n")
+
     print(f"Results written to: {filepath}")
+
+
+def append_distance_diff_srepr_to_md(M: int, case_name: str, output_dir: str = None):
+    """
+    Compute distance differences and append them as srepr format to the .md file.
+
+    This function loads the F-matrix, computes distance differences D[i, center] - D[i, j],
+    and appends them to the existing .md file in sympy srepr format.
+
+    Args:
+        M: Number of agents
+        case_name: Case identifier
+        output_dir: Output directory path (default: IBD_analysis/results)
+    """
+    # Set default output directory
+    if output_dir is None:
+        script_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        output_dir = os.path.join(script_dir, "results")
+
+    # Load existing F-matrix results
+    results = load_results_by_case(M, case_name, output_dir)
+    F_matrix = results['F_matrix']
+
+    print(f"\nComputing distance differences (srepr format) for M={M}, {case_name}...")
+
+    # Compute Nei's distance matrix
+    print("  Computing Nei's distance matrix D...")
+    D_matrix = sympy.zeros(M, M)
+    for i in range(M):
+        for j in range(M):
+            if i == j:
+                D_matrix[i, j] = sympy.Integer(0)
+            else:
+                # D[i,j] = -ln(F[i,j] / sqrt(F[i,i] * F[j,j]))
+                D_matrix[i, j] = -sympy.ln(F_matrix[i, j] / sympy.sqrt(F_matrix[i, i] * F_matrix[j, j]))
+
+    # Compute distance differences for concentric analysis
+    print("  Computing distance differences D[i, center] - D[i, j]...")
+    center = M // 2
+    distance_diff = {}
+    for i in range(center):
+        for j in range(center + 1, M):
+            diff = D_matrix[i, center] - D_matrix[i, j]
+            # Combine logarithms into a single log expression
+            diff = logcombine(diff, force=True)
+            diff = simplify(diff)
+            distance_diff[(i, center, j)] = diff
+
+    # Append to existing .md file
+    md_filename = f"M{M}_{case_name}.md"
+    md_filepath = os.path.join(output_dir, md_filename)
+
+    if not os.path.exists(md_filepath):
+        print(f"  Warning: MD file not found: {md_filepath}")
+        print(f"  Skipping append.")
+        return
+
+    with open(md_filepath, 'a', encoding='utf-8') as f:
+        f.write("\n## Distance Differences (Sympy srepr format)\n\n")
+        f.write("The distance differences can be loaded back into sympy using `sympify(srepr_string)`.\n\n")
+        f.write("```python\n")
+        f.write("import sympy\n")
+        f.write("from sympy import sympify\n\n")
+        f.write("# Distance differences D[i, center] - D[i, j]\n")
+        f.write("distance_diff = {\n")
+
+        for (i, c, j), diff_expr in distance_diff.items():
+            srepr_str = sympy.srepr(diff_expr)
+            f.write(f"    ({i}, {c}, {j}): sympify('{srepr_str}'),\n")
+
+        f.write("}\n")
+        f.write("```\n\n")
+
+        # Also write human-readable simplified form
+        f.write("### Simplified forms\n\n")
+        for (i, c, j), diff_expr in distance_diff.items():
+            f.write(f"**D[{i},{c}] - D[{i},{j}]:**\n\n")
+            f.write(f"```python\n")
+            f.write(f"{str(diff_expr)}\n")
+            f.write(f"```\n\n")
+
+    print(f"  Distance differences (srepr format) appended to: {md_filepath}")
 
 
 # ============================================================================
