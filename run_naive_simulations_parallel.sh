@@ -140,7 +140,7 @@ EXTRA_ARGS=()
 if $PLOT_MODE; then
   # 距離に加えて年齢の可視化も実行
   # KDE計算は非常に遅いため、--skip_kdeを追加
-  EXTRA_ARGS+=(--plot_distance --plot_similarity --skip 1000 --skip_kde)
+  EXTRA_ARGS+=(--plot_distance --plot_similarity --force_recompute --skip 1000 --skip_kde)
 elif $ANIMATION_MODE; then
   # アニメーション生成用のパラメータ
   EXTRA_ARGS+=(--start_idx "$START_IDX" --end_idx "$END_IDX" --interval "$INTERVAL" --cmap_type "$CMAP_TYPE" --animation_type "agent")
