@@ -53,7 +53,7 @@ def main():
 
     # Plotting Parameters
     parser.add_argument('--swept-param', type=str, required=True,
-                        choices=['N', 'm', 'alpha', 'alpha_per_data'],
+                        choices=['N', 'm', 'alpha', 'alpha_per_data', 'mu'],
                         help='The parameter to sweep (shown as different lines).')
 
     # Range Filtering
@@ -64,7 +64,7 @@ def main():
 
     # Fixed Parameters
     parser.add_argument('--fixed-params', type=str, nargs='+', required=True,
-                        choices=['N', 'm', 'alpha', 'alpha_per_data'],
+                        choices=['N', 'm', 'alpha', 'alpha_per_data', 'mu'],
                         help='The parameters to fix (e.g., "N alpha").')
 
     # Fixed Agent (required for this plot type)
@@ -76,6 +76,7 @@ def main():
     parser.add_argument('--m', type=float, nargs='+', help='Filter by specific m values.')
     parser.add_argument('--alpha', type=float, nargs='+', help='Filter by specific alpha values.')
     parser.add_argument('--alpha-per-data', type=float, nargs='+', help='Filter by specific alpha_per_data values.')
+    parser.add_argument('--mu', type=float, nargs='+', help='Filter by specific mu values.')
     parser.add_argument('--distance-method', type=str, nargs='+', help='Filter by specific distance methods (e.g., "nei", "1-F").')
 
     args = parser.parse_args()
@@ -110,7 +111,7 @@ def main():
         print(f"Filtered data to {len(df)} rows using swept-powers {args.swept_powers} (base {args.swept_base}).")
 
     # Filter by specific values for fixed parameters
-    for param in ['N', 'm', 'alpha', 'alpha_per_data']:
+    for param in ['N', 'm', 'alpha', 'alpha_per_data', 'mu']:
         arg_vals = getattr(args, param.replace('-', '_'))
         if arg_vals is not None:
             if param not in df.columns:
