@@ -193,6 +193,11 @@ def parameter_sweep_concentric(
     alpha_per_data_base=2,
     alpha_per_data_powers=None,
 
+    # mu parameters (alternative to alpha parameters)
+    use_mu=False,
+    mu_base=2,
+    mu_powers=None,
+
     # Model parameters
     M_values=[3],  # Support general M, but default to 3
     cases=['case1', 'case2', 'case3', 'case4'],
@@ -210,6 +215,32 @@ def parameter_sweep_concentric(
     # Output
     output_dir='IBD_analysis/results/concentric_analysis'
 ):
+    """
+    Sweep parameter space with exponential scaling.
+
+    Args:
+        N_base, N_powers: N = N_base^power for power in N_powers
+        m_base, m_powers: m = m_base^power for power in m_powers
+        alpha_base, alpha_powers: alpha = alpha_base^power for power in alpha_powers
+        use_alpha_per_data: If True, use alpha_per_data mode (alpha = alpha_per_data * N)
+        alpha_per_data_base, alpha_per_data_powers: alpha_per_data = alpha_per_data_base^power (only if use_alpha_per_data=True)
+        use_mu: If True, use mu mode (alpha = N * mu / (1 - mu))
+        mu_base, mu_powers: mu = mu_base^power (only if use_mu=True)
+        M_values: List of M values to test
+        cases: List of case names
+        distance_methods: List of distance metrics
+        precompute_symbolic: Compute and save symbolic solutions before sweep
+        use_cache: Use F-matrix cache to avoid recomputation
+        cache_dir: Directory for F-matrix cache
+        verbose: Print detailed progress
+        print_F: Print all F-matrices for debugging (default: False)
+        print_metrics: Print all distance matrices for debugging (default: False)
+        n_workers: Number of parallel workers (default: CPU count)
+        output_dir: Output directory for results
+
+    Returns:
+        DataFrame with results
+    """
     """
     Sweep parameter space with exponential scaling.
 
@@ -254,9 +285,17 @@ def parameter_sweep_concentric(
         # alpha will be computed as alpha = alpha_per_data * N for each (N, alpha_per_data) pair
         alpha_per_data_values = generate_exponential_values(alpha_per_data_base, alpha_per_data_powers)
         alpha_values = None  # Not directly used in this mode
+        mu_values = None
+    elif use_mu:
+        # Generate mu values and store them
+        # alpha will be computed as alpha = N * mu / (1 - mu) for each (N, mu) pair
+        mu_values = generate_exponential_values(mu_base, mu_powers)
+        alpha_values = None
+        alpha_per_data_values = None
     else:
         alpha_values = generate_exponential_values(alpha_base, alpha_powers)
         alpha_per_data_values = None
+        mu_values = None
 
     if verbose:
         print(f"Parameter ranges:")
@@ -265,6 +304,9 @@ def parameter_sweep_concentric(
         if use_alpha_per_data:
             print(f"  α/N (alpha_per_data): {len(alpha_per_data_values)} values from {min(alpha_per_data_values):.6g} to {max(alpha_per_data_values):.6g}")
             print(f"  α will be computed as α = (α/N) × N for each combination")
+        elif use_mu:
+            print(f"  μ (mutation rate): {len(mu_values)} values from {min(mu_values):.6g} to {max(mu_values):.6g}")
+            print(f"  α will be computed as α = N × μ / (1 - μ) for each combination")
         else:
             print(f"  α: {len(alpha_values)} values from {min(alpha_values):.6g} to {max(alpha_values):.6g}")
         print(f"  M: {M_values}")
@@ -353,6 +395,7 @@ def parameter_sweep_concentric(
                 print(f"\nCase: {case}")
 
             # Generate parameter combinations for this case
+            # Generate parameter combinations for this case
             if use_alpha_per_data:
                 # Generate combinations of (N, m, alpha_per_data), then compute alpha = alpha_per_data * N
                 param_combinations = []
@@ -361,9 +404,23 @@ def parameter_sweep_concentric(
                     alpha = apd * N
                     param_combinations.append((N, m, alpha))
                     alpha_per_data_map[(N, alpha)] = apd
+                mu_map = None
+            elif use_mu:
+                # Generate combinations of (N, m, mu), then compute alpha = N * mu / (1 - mu)
+                param_combinations = []
+                mu_map = {}  # Map (N, alpha) -> mu for later use
+                for N, m, mu in product(N_values, m_values, mu_values):
+                    if mu >= 1.0:
+                        print(f"Warning: mu={mu} >= 1.0 is invalid. Skipping.")
+                        continue
+                    alpha = N * mu / (1.0 - mu)
+                    param_combinations.append((N, m, alpha))
+                    mu_map[(N, alpha)] = mu
+                alpha_per_data_map = None
             else:
                 param_combinations = list(product(N_values, m_values, alpha_values))
                 alpha_per_data_map = None
+                mu_map = None
 
             if use_cache:
                 # Load cached F-matrices
@@ -460,6 +517,9 @@ def parameter_sweep_concentric(
                         # Add alpha_per_data if in that mode
                         if use_alpha_per_data and alpha_per_data_map is not None:
                             result['alpha_per_data'] = alpha_per_data_map.get((N, alpha), alpha / N)
+                        # Add mu if in that mode
+                        if use_mu and mu_map is not None:
+                            result['mu'] = mu_map.get((N, alpha), alpha / (N + alpha))
                         results.append(result)
 
             else:
@@ -486,6 +546,10 @@ def parameter_sweep_concentric(
                             if use_alpha_per_data and alpha_per_data_map is not None:
                                 N, alpha = result['N'], result['alpha']
                                 result['alpha_per_data'] = alpha_per_data_map.get((N, alpha), alpha / N)
+                            # Add mu if in that mode
+                            if use_mu and mu_map is not None:
+                                N, alpha = result['N'], result['alpha']
+                                result['mu'] = mu_map.get((N, alpha), alpha / (N + alpha))
                             results.append(result)
 
     # Create DataFrame
@@ -500,11 +564,22 @@ def parameter_sweep_concentric(
     df['log2_m'] = np.log2(df['m'])
     df['log2_alpha'] = np.log2(df['alpha'])
     df['log2_alpha_per_data'] = np.log2(df['alpha_per_data'])
+    
+    # Add mu column if not present (compute from alpha and N)
+    if 'mu' not in df.columns:
+        df['mu'] = df['alpha'] / (df['N'] + df['alpha'])
+    
+    df['log2_mu'] = np.log2(df['mu'])
 
     # Save results
     os.makedirs(output_dir, exist_ok=True)
-    # Add suffix to filename if using alpha_per_data mode
-    csv_filename = 'concentric_parameter_sweep_alpha_per_data.csv' if use_alpha_per_data else 'concentric_parameter_sweep.csv'
+    # Add suffix to filename if using alpha_per_data or mu mode
+    if use_alpha_per_data:
+        csv_filename = 'concentric_parameter_sweep_alpha_per_data.csv'
+    elif use_mu:
+        csv_filename = 'concentric_parameter_sweep_mu.csv'
+    else:
+        csv_filename = 'concentric_parameter_sweep.csv'
     csv_path = os.path.join(output_dir, csv_filename)
     df.to_csv(csv_path, index=False)
 
@@ -516,7 +591,7 @@ def parameter_sweep_concentric(
     return df
 
 
-def plot_concentric_heatmaps(df, output_dir='IBD_analysis/results/concentric_analysis', use_alpha_per_data=False,
+def plot_concentric_heatmaps(df, output_dir='IBD_analysis/results/concentric_analysis', use_alpha_per_data=False, use_mu=False,
                             subplot_param='m', y_axis_param='alpha', x_axis_param='N'):
     """
     Plot heatmaps showing where concentric distribution occurs.
@@ -532,9 +607,10 @@ def plot_concentric_heatmaps(df, output_dir='IBD_analysis/results/concentric_ana
         df: Results DataFrame
         output_dir: Output directory
         use_alpha_per_data: If True, use alpha_per_data mode
-        subplot_param: Parameter for creating subplots ('m', 'alpha', 'N')
-        y_axis_param: Parameter for Y-axis ('m', 'alpha', 'N')
-        x_axis_param: Parameter for X-axis ('m', 'alpha', 'N')
+        use_mu: If True, use mu mode
+        subplot_param: Parameter for creating subplots ('m', 'alpha', 'N', 'mu')
+        y_axis_param: Parameter for Y-axis ('m', 'alpha', 'N', 'mu')
+        x_axis_param: Parameter for X-axis ('m', 'alpha', 'N', 'mu')
     """
     os.makedirs(output_dir, exist_ok=True)
 
@@ -544,11 +620,14 @@ def plot_concentric_heatmaps(df, output_dir='IBD_analysis/results/concentric_ana
         raise ValueError("subplot_param, y_axis_param, and x_axis_param must be different")
 
     # Parameter to column name mapping
-    def get_column_name(param, use_alpha_per_data):
+    def get_column_name(param, use_alpha_per_data, use_mu):
         if param == 'alpha':
+            if use_mu: return 'log2_mu'
             return 'log2_alpha_per_data' if use_alpha_per_data else 'log2_alpha'
         elif param == 'alpha_per_data':
             return 'log2_alpha_per_data'
+        elif param == 'mu':
+            return 'log2_mu'
         elif param == 'm':
             return 'log2_m'
         elif param == 'N':
@@ -557,16 +636,17 @@ def plot_concentric_heatmaps(df, output_dir='IBD_analysis/results/concentric_ana
             raise ValueError(f"Unknown parameter: {param}")
 
     # Get column names for axes
-    subplot_col = get_column_name(subplot_param, use_alpha_per_data)
-    y_col = get_column_name(y_axis_param, use_alpha_per_data)
-    x_col = get_column_name(x_axis_param, use_alpha_per_data)
+    subplot_col = get_column_name(subplot_param, use_alpha_per_data, use_mu)
+    y_col = get_column_name(y_axis_param, use_alpha_per_data, use_mu)
+    x_col = get_column_name(x_axis_param, use_alpha_per_data, use_mu)
 
     # Label mapping for axis labels
     label_map = {
         'N': 'N',
         'm': 'm',
-        'alpha': 'α/N' if use_alpha_per_data else 'α',
-        'alpha_per_data': 'α/N'
+        'alpha': 'μ' if use_mu else ('α/N' if use_alpha_per_data else 'α'),
+        'alpha_per_data': 'α/N',
+        'mu': 'μ'
     }
 
     # Get unique values
@@ -640,6 +720,16 @@ def plot_concentric_heatmaps(df, output_dir='IBD_analysis/results/concentric_ana
             if subplot_param == 'm':
                 subplot_log2 = int(np.log2(subplot_val))
                 ax.set_title(f'{subplot_label}=2^{subplot_log2}={subplot_val:.6f}')
+            elif subplot_param == 'mu':
+                # For mu, it's often small, so scientific notation or power of 2
+                try:
+                    subplot_log2 = int(np.log2(subplot_val))
+                    if np.isclose(2**subplot_log2, subplot_val, rtol=1e-5):
+                        ax.set_title(f'{subplot_label}=2^{subplot_log2}')
+                    else:
+                        ax.set_title(f'{subplot_label}={subplot_val:.6g}')
+                except:
+                    ax.set_title(f'{subplot_label}={subplot_val:.6g}')
             else:
                 # For N and alpha, show log2 value if it's a power of 2
                 try:
@@ -661,12 +751,21 @@ def plot_concentric_heatmaps(df, output_dir='IBD_analysis/results/concentric_ana
 
         # Save with hierarchical directory structure
         # Build plot configuration string for directory name
-        y_label = 'alpha_per_data' if (y_axis_param == 'alpha' and use_alpha_per_data) else y_axis_param
+        # Build plot configuration string for directory name
+        if use_mu:
+            y_label = 'mu' if y_axis_param == 'alpha' else y_axis_param
+        elif use_alpha_per_data:
+            y_label = 'alpha_per_data' if y_axis_param == 'alpha' else y_axis_param
+        else:
+            y_label = y_axis_param
+            
         plot_config = f"Y-{y_label}_X-{x_axis_param}_subplots-{subplot_param}"
 
-        # Add alpha_per_data suffix if using that mode but Y-axis is not alpha
+        # Add suffix if using special modes
         if use_alpha_per_data and y_axis_param != 'alpha':
             plot_config += "_alpha_per_data"
+        if use_mu and y_axis_param != 'alpha':
+            plot_config += "_mu"
 
         subdir = os.path.join(output_dir, 'concentric_heatmap', plot_config, f'M{M_val}', method)
         os.makedirs(subdir, exist_ok=True)
@@ -678,14 +777,17 @@ def plot_concentric_heatmaps(df, output_dir='IBD_analysis/results/concentric_ana
         print(f"Saved: concentric_heatmap/{plot_config}/M{M_val}/{method}/{filename}")
 
 
-def plot_summary_statistics(df, output_dir='IBD_analysis/results/concentric_analysis', use_alpha_per_data=False):
+def plot_summary_statistics(df, output_dir='IBD_analysis/results/concentric_analysis', use_alpha_per_data=False, use_mu=False):
     """
     Plot summary statistics of concentric analysis.
 
     Args:
         df: Results DataFrame
         output_dir: Output directory
+        df: Results DataFrame
+        output_dir: Output directory
         use_alpha_per_data: If True, use alpha_per_data suffix in filenames
+        use_mu: If True, use mu suffix in filenames
     """
     os.makedirs(output_dir, exist_ok=True)
 
@@ -706,7 +808,12 @@ def plot_summary_statistics(df, output_dir='IBD_analysis/results/concentric_anal
     plt.xticks(rotation=0)
     plt.tight_layout()
 
-    suffix = '_alpha_per_data' if use_alpha_per_data else ''
+    if use_mu:
+        suffix = '_mu'
+    elif use_alpha_per_data:
+        suffix = '_alpha_per_data'
+    else:
+        suffix = ''
     filename = f'concentric_rate_summary{suffix}.png'
     plt.savefig(os.path.join(output_dir, filename), dpi=150)
     plt.close()
@@ -718,6 +825,8 @@ def plot_summary_statistics(df, output_dir='IBD_analysis/results/concentric_anal
     params = ['N', 'm', 'alpha']
     if use_alpha_per_data and 'alpha_per_data' in df.columns and df['alpha_per_data'].nunique() > 1:
         params.append('alpha_per_data')
+    if use_mu and 'mu' in df.columns and df['mu'].nunique() > 1:
+        params.append('mu')
 
     for param in params:
         fig, ax = plt.subplots(figsize=(10, 6))
@@ -732,8 +841,10 @@ def plot_summary_statistics(df, output_dir='IBD_analysis/results/concentric_anal
         xlabel_map = {
             'N': 'N',
             'm': 'm',
+            'm': 'm',
             'alpha': 'α',
-            'alpha_per_data': 'α/N'
+            'alpha_per_data': 'α/N',
+            'mu': 'μ'
         }
         xlabel = xlabel_map.get(param, param)
 
@@ -781,6 +892,12 @@ def main():
                        help='Base for alpha_per_data values (default: 2)')
     parser.add_argument('--alpha-per-data-powers', type=str, default=None,
                        help='Range for alpha_per_data powers as start:stop (e.g., -5:-2). If specified, --alpha-powers will be ignored and alpha = alpha_per_data * N')
+
+    # mu parameters (mutually exclusive with --alpha-powers and --alpha-per-data-powers)
+    parser.add_argument('--mu-base', type=float, default=2,
+                       help='Base for mu values (default: 2)')
+    parser.add_argument('--mu-powers', type=str, default=None,
+                       help='Range for mu powers as start:stop (e.g., -15:-5). If specified, --alpha-powers will be ignored and alpha = N * mu / (1 - mu)')
 
     # Model parameters
     parser.add_argument('--M', type=int, nargs='+', default=[3],
@@ -840,35 +957,53 @@ def main():
     # Parse power ranges
     def parse_range(s):
         start, stop = map(int, s.split(':'))
+    # Determine mode
+    use_alpha_per_data = args.alpha_per_data_powers is not None
+    use_mu = args.mu_powers is not None
+    
+    if use_alpha_per_data and use_mu:
+        print("Error: Cannot specify both --alpha-per-data-powers and --mu-powers")
+        return
+
+    # Parse ranges
+    def parse_range(range_str):
+        if range_str is None: return None
+        start, stop = map(int, range_str.split(':'))
         return range(start, stop)
 
     N_powers = parse_range(args.N_powers)
     m_powers = parse_range(args.m_powers)
-
-    # Determine whether to use alpha_per_data mode
-    use_alpha_per_data = args.alpha_per_data_powers is not None
-
-    if use_alpha_per_data:
+    
+    if use_mu:
+        mu_powers = parse_range(args.mu_powers)
+        alpha_powers = None
+        alpha_per_data_powers = None
+        if args.verbose:
+            print("Using mu mode: alpha = N * mu / (1 - mu)")
+            print(f"  mu will be swept using powers: {list(mu_powers)}")
+    elif use_alpha_per_data:
         alpha_per_data_powers = parse_range(args.alpha_per_data_powers)
-        alpha_powers = None  # Not used in alpha_per_data mode
+        alpha_powers = None
+        mu_powers = None
         if args.verbose:
             print("Using alpha_per_data mode: alpha = alpha_per_data * N")
             print(f"  alpha_per_data will be swept using powers: {list(alpha_per_data_powers)}")
     else:
         alpha_powers = parse_range(args.alpha_powers)
         alpha_per_data_powers = None
+        mu_powers = None
 
     # Run parameter sweep
     df = parameter_sweep_concentric(
-        N_base=args.N_base,
-        N_powers=N_powers,
-        m_base=args.m_base,
-        m_powers=m_powers,
-        alpha_base=args.alpha_base,
-        alpha_powers=alpha_powers,
+        N_base=args.N_base, N_powers=N_powers,
+        m_base=args.m_base, m_powers=m_powers,
+        alpha_base=args.alpha_base, alpha_powers=alpha_powers,
         use_alpha_per_data=use_alpha_per_data,
         alpha_per_data_base=args.alpha_per_data_base,
         alpha_per_data_powers=alpha_per_data_powers,
+        use_mu=use_mu,
+        mu_base=args.mu_base,
+        mu_powers=mu_powers,
         M_values=args.M,
         cases=args.cases,
         distance_methods=args.methods,
@@ -885,16 +1020,39 @@ def main():
     # Plot results
     if not args.no_plots:
         print("\nGenerating plots...")
+        
+        # Standard plots (Y=alpha or equivalent, X=N, subplots=m)
         plot_concentric_heatmaps(
-            df,
-            args.output_dir,
-            use_alpha_per_data,
-            subplot_param=args.subplot_param,
-            y_axis_param=args.y_axis_param,
-            x_axis_param=args.x_axis_param
+            df, 
+            output_dir=args.output_dir, 
+            use_alpha_per_data=use_alpha_per_data,
+            use_mu=use_mu,
+            subplot_param='m', 
+            y_axis_param='alpha', 
+            x_axis_param='N'
         )
-        plot_summary_statistics(df, args.output_dir, use_alpha_per_data)
+        
+        # Additional plots if using mu or alpha_per_data
+        if use_mu:
+            # Also plot with Y=m, X=N, subplots=mu
+            plot_concentric_heatmaps(
+                df, 
+                output_dir=args.output_dir, 
+                use_alpha_per_data=use_alpha_per_data,
+                use_mu=use_mu,
+                subplot_param='mu', 
+                y_axis_param='m', 
+                x_axis_param='N'
+            )
 
+        # Plot summary statistics
+        print("Generating summary statistics...")
+        plot_summary_statistics(
+            df, 
+            output_dir=args.output_dir, 
+            use_alpha_per_data=use_alpha_per_data,
+            use_mu=use_mu
+        )
     print("\nAnalysis complete!")
     print(f"Results directory: {args.output_dir}")
 
