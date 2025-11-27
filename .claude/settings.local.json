@@ -42,7 +42,9 @@
       "Bash(git push:*)",
       "Bash(git fetch:*)",
       "Bash(timeout 60 /home/hachimaruseo/.pyenv/versions/3.11.6/envs/study-env/bin/python:*)",
-      "Bash(git pull:*)"
+      "Bash(git pull:*)",
+      "Bash(sudo python3:*)",
+      "Bash(strace:*)"
     ],
     "deny": [],
     "ask": []
