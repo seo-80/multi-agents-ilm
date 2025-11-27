@@ -991,6 +991,30 @@ def write_results_to_md(M: int, case_name: str, F_matrix: Matrix,
                 diff = simplify(diff)
                 f.write(f"$$D_{{{i},{center}}} - D_{{{i},{j}}} = {latex(diff)}$$\n\n")
 
+        # Distance Differences in terms of mu
+        f.write("## Distance Differences (in terms of $\\mu$)\n\n")
+        f.write("Substituting $\\alpha = \\frac{N\\mu}{1-\\mu}$:\n\n")
+        
+        # Define mu symbol
+        mu_sym = sympy.symbols('mu', real=True, positive=True)
+        # alpha = N * mu / (1 - mu)
+        alpha_sym = sympy.symbols('alpha', real=True, positive=True)
+        N_sym = sympy.symbols('N', real=True, positive=True)
+        alpha_sub = N_sym * mu_sym / (1 - mu_sym)
+        
+        for i in range(center):
+            f.write(f"### Agent {i} (left side)\n\n")
+            for j in range(center + 1, M):
+                diff = D_matrix[i, center] - D_matrix[i, j]
+                diff = logcombine(diff, force=True)
+                diff = simplify(diff)
+                
+                # Substitute alpha with mu expression
+                diff_mu = diff.subs(alpha_sym, alpha_sub)
+                diff_mu = simplify(diff_mu)
+                
+                f.write(f"$$D_{{{i},{center}}} - D_{{{i},{j}}} = {latex(diff_mu)}$$\n\n")
+
     print(f"Results written to: {filepath}")
 
 
