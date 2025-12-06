@@ -104,6 +104,58 @@ def evaluate_f_matrix_symbolic(M, case_name, N_val, m_val, alpha_val):
     return F_evaluated
 
 
+def evaluate_f_matrix_symbolic_mu(M, case_name, N_val, m_val, mu_val):
+    """
+    Evaluate symbolic F-matrix (μ-based version) at specific parameter values.
+
+    This function uses μ-based symbolic solutions where μ is the base symbolic
+    variable. It maintains a separate cache from the α-based version.
+
+    Args:
+        M: Number of agents
+        case_name: "case1", "case2", "case3", or "case4"
+        N_val, m_val, mu_val: Parameter values (mutation rate μ, not α)
+
+    Returns:
+        F_matrix: (M, M) numpy array with evaluated F values
+
+    Raises:
+        FileNotFoundError: If μ-based symbolic results for M and case_name not found
+    """
+    from IBD_analysis.src.f_matrix_symbolic import load_results_by_case_mu
+
+    cache_key = (M, case_name, 'mu')  # Separate cache key for μ-based
+
+    # Check for cached lambdified functions
+    if cache_key in _LAMBDIFY_CACHE:
+        f_lambda_matrix = _LAMBDIFY_CACHE[cache_key]
+    else:
+        # Load μ-based symbolic results from file
+        results = load_results_by_case_mu(M, case_name)
+        F_symbolic = results['F_matrix']
+
+        # Define symbolic variables (μ instead of α)
+        N_sym, m_sym, mu_sym = symbols('N m mu')
+
+        # Create and cache lambdified functions for the entire matrix
+        f_lambda_matrix = np.empty((M, M), dtype=object)
+        for i in range(M):
+            for j in range(M):
+                expr = F_symbolic[i, j]
+                f_lambda_matrix[i, j] = lambdify((N_sym, m_sym, mu_sym), expr, 'numpy')
+
+        _LAMBDIFY_CACHE[cache_key] = f_lambda_matrix
+
+    # Evaluate each element using the lambdified functions
+    F_evaluated = np.zeros((M, M), dtype=float)
+    for i in range(M):
+        for j in range(M):
+            f_lambda = f_lambda_matrix[i, j]
+            F_evaluated[i, j] = float(f_lambda(N_val, m_val, mu_val))
+
+    return F_evaluated
+
+
 def evaluate_f_matrix_numerical(M, case_name, N_val, m_val, alpha_val,
                                 max_iter=10000, tol=1e-10):
     """
@@ -177,6 +229,7 @@ def analyze_concentric_for_parameters(N, m, alpha, M=3,
                                      centralized_neologism_creation=False,
                                      distance_method='nei',
                                      use_symbolic=True,
+                                     use_mu_symbolic=False,
                                      verbose=False):
     """
     Analyze if parameters lead to concentric distribution.
@@ -189,6 +242,8 @@ def analyze_concentric_for_parameters(N, m, alpha, M=3,
         distance_method: '1-F', 'nei', 'sqrt', '-log'
         use_symbolic: If True, use symbolic solution (requires pre-computed results).
                      If False, use numerical computation.
+        use_mu_symbolic: If True, use μ-based symbolic solution (faster evaluation).
+                        Takes precedence over use_symbolic if both are True.
         verbose: Print debug information
 
     Returns:
@@ -197,22 +252,31 @@ def analyze_concentric_for_parameters(N, m, alpha, M=3,
             - 'F_matrix': (M, M) array
             - 'distance_matrix': (M, M) array
             - 'parameters': dict
-            - 'method_used': 'symbolic' or 'numerical'
+            - 'method_used': 'symbolic', 'symbolic_mu', or 'numerical'
     """
     if M % 2 == 0:
         raise ValueError("M must be odd")
 
     case_name = get_case_name(center_prestige, centralized_neologism_creation)
 
-    # Use symbolic or numerical based on flag
-    if use_symbolic:
+    # Use μ-based symbolic, α-based symbolic, or numerical based on flags
+    if use_mu_symbolic:
+        # Convert alpha to mu: μ = α/(N+α)
+        mu_val = alpha / (N + alpha)
+        F_matrix = evaluate_f_matrix_symbolic_mu(M, case_name, N, m, mu_val)
+        method_used = 'symbolic_mu'
+        if verbose:
+            print(f"  Used μ-based symbolic solution for M={M}, {case_name}")
+    elif use_symbolic:
         F_matrix = evaluate_f_matrix_symbolic(M, case_name, N, m, alpha)
         method_used = 'symbolic'
         if verbose:
-            print(f"  Used symbolic solution for M={M}, {case_name}")
+            print(f"  Used α-based symbolic solution for M={M}, {case_name}")
     else:
         F_matrix = evaluate_f_matrix_numerical(M, case_name, N, m, alpha)
         method_used = 'numerical'
+        if verbose:
+            print(f"  Used numerical computation for M={M}, {case_name}")
 
     # Compute distance
     distance_matrix = compute_f_distance(F_matrix, method=distance_method)

@@ -108,7 +108,7 @@ def generate_exponential_values(base, powers):
     return [base ** p for p in powers]
 
 
-def process_single_parameter_combination(args_tuple, cached_f_matrix=None, print_F=False, print_metrics=False):
+def process_single_parameter_combination(args_tuple, cached_f_matrix=None, print_F=False, print_metrics=False, use_mu_symbolic=False):
     """
     Wrapper function for parallel processing of a single parameter combination.
 
@@ -117,6 +117,7 @@ def process_single_parameter_combination(args_tuple, cached_f_matrix=None, print
         cached_f_matrix: Pre-loaded F-matrix from cache (if available)
         print_F: Whether to print F-matrix for debugging (default: False)
         print_metrics: Whether to print distance matrix for debugging (default: False)
+        use_mu_symbolic: Whether to use μ-based symbolic solutions (default: False)
 
     Returns:
         dict: Result dictionary with F-matrix and metrics, or None if failed
@@ -134,6 +135,7 @@ def process_single_parameter_combination(args_tuple, cached_f_matrix=None, print
                 center_prestige, centralized_neologism_creation,
                 distance_method=method,
                 use_symbolic=True,  # Always use symbolic
+                use_mu_symbolic=use_mu_symbolic,  # Use μ-based if requested
                 verbose=False
             )
             F_mat = result['F_matrix']
@@ -177,25 +179,25 @@ def process_single_parameter_combination(args_tuple, cached_f_matrix=None, print
 
 def parameter_sweep_concentric(
     # N parameters (population size)
-    N_base=2,
+    N_base=2**0.25,
     N_powers=range(5, 11),  # [2^5, ..., 2^10] = [32, ..., 1024]
 
     # m parameters (coupling strength)
-    m_base=2,
+    m_base=2**0.25,
     m_powers=range(-10, 0),  # [2^-10, ..., 2^-1] = [~0.001, ..., 0.5]
 
     # alpha parameters (innovation rate)
-    alpha_base=2,
+    alpha_base=2**0.25,
     alpha_powers=range(-15, -5),  # [2^-15, ..., 2^-6]
 
     # alpha_per_data parameters (alternative to alpha parameters)
     use_alpha_per_data=False,
-    alpha_per_data_base=2,
+    alpha_per_data_base=2**0.25,
     alpha_per_data_powers=None,
 
     # mu parameters (alternative to alpha parameters)
     use_mu=False,
-    mu_base=2,
+    mu_base=2**0.25,
     mu_powers=None,
 
     # Model parameters
@@ -206,6 +208,7 @@ def parameter_sweep_concentric(
     # Computation settings
     precompute_symbolic=False,
     use_cache=False,
+    use_mu_symbolic=False,  # Use μ-based symbolic solutions (faster evaluation)
     cache_dir='IBD_analysis/results/f_matrix_cache',
     verbose=False,
     print_F=False,
@@ -315,23 +318,29 @@ def parameter_sweep_concentric(
 
     # Precompute symbolic solutions if requested
     if precompute_symbolic:
+        mode_str = "(μ-based)" if use_mu_symbolic else "(α-based)"
         print("\n" + "="*60)
-        print("Precomputing symbolic solutions")
+        print(f"Precomputing symbolic solutions {mode_str}")
         print("="*60)
 
-        from src.f_matrix_symbolic import compute_f_matrix_stationary, save_results, get_case_name
+        if use_mu_symbolic:
+            from src.f_matrix_symbolic import compute_f_matrix_stationary_mu, save_results_mu, get_case_name
+        else:
+            from src.f_matrix_symbolic import compute_f_matrix_stationary, save_results, get_case_name
 
         # Check which symbolic solutions need to be computed
         results_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'results')
 
         for M in M_values:
             for case in cases:
-                result_file = os.path.join(results_dir, f"M{M}_{case}.pkl")
+                # File name depends on mode
+                suffix = "_mu" if use_mu_symbolic else ""
+                result_file = os.path.join(results_dir, f"M{M}_{case}{suffix}.pkl")
 
                 if os.path.exists(result_file):
                     print(f"✓ M={M}, {case}: symbolic solution already exists")
                 else:
-                    print(f"⏳ M={M}, {case}: computing symbolic solution...")
+                    print(f"⏳ M={M}, {case}: computing symbolic solution {mode_str}...")
 
                     # Determine case parameters
                     case_configs = {
@@ -342,22 +351,37 @@ def parameter_sweep_concentric(
                     }
                     center_prestige, centralized_neologism = case_configs[case]
 
-                    # Compute symbolic solution
-                    F_matrix, metadata = compute_f_matrix_stationary(
-                        M=M,
-                        center_prestige=center_prestige,
-                        centralized_neologism_creation=centralized_neologism,
-                        verbose=verbose
-                    )
-
-                    # Save result
-                    save_results(
-                        M=M,
-                        case_name=case,
-                        F_matrix=F_matrix,
-                        metadata=metadata,
-                        output_dir=results_dir
-                    )
+                    # Compute symbolic solution (μ-based or α-based)
+                    if use_mu_symbolic:
+                        F_matrix, metadata = compute_f_matrix_stationary_mu(
+                            M=M,
+                            center_prestige=center_prestige,
+                            centralized_neologism_creation=centralized_neologism,
+                            verbose=verbose
+                        )
+                        # Save μ-based result
+                        save_results_mu(
+                            M=M,
+                            case_name=case,
+                            F_matrix=F_matrix,
+                            metadata=metadata,
+                            output_dir=results_dir
+                        )
+                    else:
+                        F_matrix, metadata = compute_f_matrix_stationary(
+                            M=M,
+                            center_prestige=center_prestige,
+                            centralized_neologism_creation=centralized_neologism,
+                            verbose=verbose
+                        )
+                        # Save α-based result
+                        save_results(
+                            M=M,
+                            case_name=case,
+                            F_matrix=F_matrix,
+                            metadata=metadata,
+                            output_dir=results_dir
+                        )
 
                     print(f"  ✓ Saved to {result_file}")
 
@@ -448,7 +472,7 @@ def parameter_sweep_concentric(
 
                     # Compute in parallel
                     new_results = []
-                    process_func = partial(process_single_parameter_combination, print_F=print_F, print_metrics=print_metrics)
+                    process_func = partial(process_single_parameter_combination, print_F=print_F, print_metrics=print_metrics, use_mu_symbolic=use_mu_symbolic)
                     with mp.Pool(processes=n_workers) as pool:
                         for result in tqdm(
                             pool.imap(process_func, compute_args),
@@ -533,7 +557,7 @@ def parameter_sweep_concentric(
                 if verbose:
                     print(f"  Computing {len(process_args)} combinations...")
 
-                process_func = partial(process_single_parameter_combination, print_F=print_F, print_metrics=print_metrics)
+                process_func = partial(process_single_parameter_combination, print_F=print_F, print_metrics=print_metrics, use_mu_symbolic=use_mu_symbolic)
                 with mp.Pool(processes=n_workers) as pool:
                     for result in tqdm(
                         pool.imap(process_func, process_args),
@@ -777,6 +801,232 @@ def plot_concentric_heatmaps(df, output_dir='IBD_analysis/results/concentric_ana
         print(f"Saved: concentric_heatmap/{plot_config}/M{M_val}/{method}/{filename}")
 
 
+def plot_case_comparison_heatmaps(df, output_dir='IBD_analysis/results/concentric_analysis',
+                                 use_alpha_per_data=False, use_mu=False,
+                                 subplot_param='m', y_axis_param='alpha',
+                                 x_axis_param='N'):
+    """
+    Plot 4-state comparison heatmaps showing where case2 and/or case3 are concentric.
+
+    Creates heatmaps with four states:
+      - 0 (Neither): White/light gray - neither case2 nor case3 is concentric
+      - 1 (case2 only): Red - only case2 is concentric
+      - 2 (case3 only): Blue - only case3 is concentric
+      - 3 (Both): Purple - both case2 and case3 are concentric
+
+    Args:
+        df: Results DataFrame with case2 and case3 data
+        output_dir: Output directory
+        use_alpha_per_data: If True, use alpha_per_data mode
+        use_mu: If True, use mu mode
+        subplot_param: Parameter for subplots ('m', 'alpha', 'N', 'mu')
+        y_axis_param: Parameter for Y-axis ('m', 'alpha', 'N', 'mu')
+        x_axis_param: Parameter for X-axis ('m', 'alpha', 'N', 'mu')
+    """
+    os.makedirs(output_dir, exist_ok=True)
+
+    # Validation - check if case2 and case3 exist
+    has_case2 = 'case2' in df['case'].values
+    has_case3 = 'case3' in df['case'].values
+
+    if not has_case2 or not has_case3:
+        print(f"Warning: Skipping comparison plots. case2 present: {has_case2}, case3 present: {has_case3}")
+        return
+
+    # Validation: ensure parameters are unique
+    params = [subplot_param, y_axis_param, x_axis_param]
+    if len(params) != len(set(params)):
+        raise ValueError("subplot_param, y_axis_param, and x_axis_param must be different")
+
+    # Parameter to column name mapping (reuse from plot_concentric_heatmaps)
+    def get_column_name(param, use_alpha_per_data, use_mu):
+        if param == 'alpha':
+            if use_mu: return 'log2_mu'
+            return 'log2_alpha_per_data' if use_alpha_per_data else 'log2_alpha'
+        elif param == 'alpha_per_data':
+            return 'log2_alpha_per_data'
+        elif param == 'mu':
+            return 'log2_mu'
+        elif param == 'm':
+            return 'log2_m'
+        elif param == 'N':
+            return 'log2_N'
+        else:
+            raise ValueError(f"Unknown parameter: {param}")
+
+    # Get column names for axes
+    subplot_col = get_column_name(subplot_param, use_alpha_per_data, use_mu)
+    y_col = get_column_name(y_axis_param, use_alpha_per_data, use_mu)
+    x_col = get_column_name(x_axis_param, use_alpha_per_data, use_mu)
+
+    # Label mapping for axis labels
+    label_map = {
+        'N': 'N',
+        'm': 'm',
+        'alpha': 'μ' if use_mu else ('α/N' if use_alpha_per_data else 'α'),
+        'alpha_per_data': 'α/N',
+        'mu': 'μ'
+    }
+
+    # Get unique values
+    M_values = sorted(df['M'].unique())
+    methods = sorted(df['distance_method'].unique())
+
+    # 4-color colormap for comparison
+    comparison_cmap = ListedColormap([
+        '#F0F0F0',  # 0: Neither (white/light gray)
+        '#FF6B6B',  # 1: case2 only (red)
+        '#6B9BFF',  # 2: case3 only (blue)
+        '#C77DFF'   # 3: Both (purple)
+    ])
+
+    for M_val, method in product(M_values, methods):
+        # Filter case2 and case3 data
+        case2_data = df[(df['M'] == M_val) & (df['case'] == 'case2') &
+                        (df['distance_method'] == method)]
+        case3_data = df[(df['M'] == M_val) & (df['case'] == 'case3') &
+                        (df['distance_method'] == method)]
+
+        if len(case2_data) == 0 or len(case3_data) == 0:
+            continue
+
+        # Merge on all parameter columns
+        merge_cols = ['N', 'm', 'alpha', 'M', 'distance_method',
+                      'log2_N', 'log2_m', 'log2_alpha',
+                      'log2_alpha_per_data', 'log2_mu']
+
+        # Select only existing columns
+        merge_cols_existing = [col for col in merge_cols if col in case2_data.columns]
+
+        merged = pd.merge(
+            case2_data[merge_cols_existing + ['is_concentric']],
+            case3_data[merge_cols_existing + ['is_concentric']],
+            on=merge_cols_existing,
+            how='outer',  # Include all parameters from both cases
+            suffixes=('_case2', '_case3')
+        )
+
+        # Fill NaN with False (treat missing as not concentric)
+        merged['is_concentric_case2'] = merged['is_concentric_case2'].fillna(False)
+        merged['is_concentric_case3'] = merged['is_concentric_case3'].fillna(False)
+
+        # Encode comparison state: 0=neither, 1=case2 only, 2=case3 only, 3=both
+        merged['comparison_state'] = (
+            merged['is_concentric_case2'].astype(int) +
+            merged['is_concentric_case3'].astype(int) * 2
+        )
+
+        # Get unique values for subplot parameter
+        subplot_raw_col = subplot_col.replace('log2_', '')
+        subplot_vals = sorted(merged[subplot_raw_col].unique())
+        n_subplots = len(subplot_vals)
+
+        if n_subplots == 0:
+            continue
+
+        # Create subplots (one for each subplot_param value)
+        fig, axes = plt.subplots(1, n_subplots, figsize=(6*n_subplots, 5))
+        if n_subplots == 1:
+            axes = [axes]
+
+        for idx, subplot_val in enumerate(subplot_vals):
+            ax = axes[idx]
+
+            # Filter data for this subplot
+            subset = merged[merged[subplot_raw_col] == subplot_val]
+
+            # Create pivot table with dynamic axes
+            pivot = subset.pivot_table(
+                values='comparison_state',
+                index=y_col,      # Dynamic Y-axis
+                columns=x_col,    # Dynamic X-axis
+                aggfunc='max'  # Use max in case of duplicates
+            )
+
+            if pivot.empty:
+                ax.text(0.5, 0.5, 'No data', ha='center', va='center')
+                continue
+
+            # Convert to float and handle NaN values
+            pivot_values = pivot.values.astype(float)
+
+            # Plot heatmap with 4-state colormap
+            im = ax.imshow(pivot_values, cmap=comparison_cmap, aspect='auto',
+                          origin='lower', vmin=0, vmax=3, interpolation='nearest')
+
+            # Labels
+            ax.set_xticks(range(len(pivot.columns)))
+            ax.set_yticks(range(len(pivot.index)))
+
+            # Format tick labels as powers
+            ax.set_xticklabels([f'2^{int(x)}' for x in pivot.columns], rotation=45, ha='right')
+            ax.set_yticklabels([f'2^{int(y)}' for y in pivot.index])
+
+            # Set axis labels dynamically
+            ax.set_xlabel(label_map[x_axis_param])
+            ax.set_ylabel(label_map[y_axis_param])
+
+            # Set subplot title dynamically
+            subplot_label = label_map[subplot_param]
+            if subplot_param == 'm':
+                subplot_log2 = int(np.log2(subplot_val))
+                ax.set_title(f'{subplot_label}=2^{subplot_log2}={subplot_val:.6f}')
+            elif subplot_param == 'mu':
+                # For mu, it's often small, so scientific notation or power of 2
+                try:
+                    subplot_log2 = int(np.log2(subplot_val))
+                    if np.isclose(2**subplot_log2, subplot_val, rtol=1e-5):
+                        ax.set_title(f'{subplot_label}=2^{subplot_log2}')
+                    else:
+                        ax.set_title(f'{subplot_label}={subplot_val:.6g}')
+                except:
+                    ax.set_title(f'{subplot_label}={subplot_val:.6g}')
+            else:
+                # For N and alpha, show log2 value if it's a power of 2
+                try:
+                    subplot_log2 = int(np.log2(subplot_val))
+                    if 2**subplot_log2 == subplot_val:
+                        ax.set_title(f'{subplot_label}=2^{subplot_log2}')
+                    else:
+                        ax.set_title(f'{subplot_label}={subplot_val:.6g}')
+                except:
+                    ax.set_title(f'{subplot_label}={subplot_val:.6g}')
+
+            # Colorbar with 4 states
+            cbar = plt.colorbar(im, ax=ax, ticks=[0, 1, 2, 3])
+            cbar.set_ticklabels(['Neither', 'case2 only', 'case3 only', 'Both'])
+            cbar.set_label('Concentric comparison')
+
+        fig.suptitle(f'M={M_val}, case2 vs case3, {method} distance', fontsize=14, y=1.02)
+        plt.tight_layout()
+
+        # Save with hierarchical directory structure
+        # Build plot configuration string for directory name
+        if use_mu:
+            y_label = 'mu' if y_axis_param == 'alpha' else y_axis_param
+        elif use_alpha_per_data:
+            y_label = 'alpha_per_data' if y_axis_param == 'alpha' else y_axis_param
+        else:
+            y_label = y_axis_param
+
+        plot_config = f"Y-{y_label}_X-{x_axis_param}_subplots-{subplot_param}"
+
+        # Add suffix if using special modes
+        if use_alpha_per_data and y_axis_param != 'alpha':
+            plot_config += "_alpha_per_data"
+        if use_mu and y_axis_param != 'alpha':
+            plot_config += "_mu"
+
+        subdir = os.path.join(output_dir, 'concentric_heatmap_comparison', plot_config, f'M{M_val}', method)
+        os.makedirs(subdir, exist_ok=True)
+        filename = 'case2_vs_case3.png'
+        filepath = os.path.join(subdir, filename)
+        plt.savefig(filepath, dpi=150, bbox_inches='tight')
+        plt.close()
+
+        print(f"Saved: concentric_heatmap_comparison/{plot_config}/M{M_val}/{method}/{filename}")
+
+
 def plot_summary_statistics(df, output_dir='IBD_analysis/results/concentric_analysis', use_alpha_per_data=False, use_mu=False):
     """
     Plot summary statistics of concentric analysis.
@@ -870,32 +1120,32 @@ def main():
     )
 
     # N parameters
-    parser.add_argument('--N-base', type=float, default=2,
-                       help='Base for N values (default: 2)')
+    parser.add_argument('--N-base', type=float, default=2**0.25,
+                       help='Base for N values (default: 2^0.25)')
     parser.add_argument('--N-powers', type=str, default='0:10',
                        help='Range for N powers as start:stop (default: 5:11 for 2^5 to 2^10)')
 
     # m parameters
-    parser.add_argument('--m-base', type=float, default=2,
-                       help='Base for m values (default: 2)')
+    parser.add_argument('--m-base', type=float, default=2**0.25,
+                       help='Base for m values (default: 2^0.25)')
     parser.add_argument('--m-powers', type=str, default='-10:0',
                        help='Range for m powers as start:stop (default: -10:0)')
 
     # alpha parameters
-    parser.add_argument('--alpha-base', type=float, default=2,
-                       help='Base for alpha values (default: 2)')
+    parser.add_argument('--alpha-base', type=float, default=2**0.25,
+                       help='Base for alpha values (default: 2^0.25)')
     parser.add_argument('--alpha-powers', type=str, default='-15:5',
                        help='Range for alpha powers as start:stop (default: -15:-5)')
 
     # alpha_per_data parameters (mutually exclusive with --alpha-powers)
-    parser.add_argument('--alpha-per-data-base', type=float, default=2,
-                       help='Base for alpha_per_data values (default: 2)')
+    parser.add_argument('--alpha-per-data-base', type=float, default=2**0.25,
+                       help='Base for alpha_per_data values (default: 2^0.25)')
     parser.add_argument('--alpha-per-data-powers', type=str, default=None,
                        help='Range for alpha_per_data powers as start:stop (e.g., -5:-2). If specified, --alpha-powers will be ignored and alpha = alpha_per_data * N')
 
     # mu parameters (mutually exclusive with --alpha-powers and --alpha-per-data-powers)
-    parser.add_argument('--mu-base', type=float, default=2,
-                       help='Base for mu values (default: 2)')
+    parser.add_argument('--mu-base', type=float, default=2**0.25,
+                       help='Base for mu values (default: 2^0.25)')
     parser.add_argument('--mu-powers', type=str, default=None,
                        help='Range for mu powers as start:stop (e.g., -15:-5). If specified, --alpha-powers will be ignored and alpha = N * mu / (1 - mu)')
 
@@ -914,6 +1164,8 @@ def main():
                        help='Precompute symbolic solutions for all M values before parameter sweep')
     parser.add_argument('--use-cache', action='store_true',
                        help='Use F-matrix cache to avoid recomputation')
+    parser.add_argument('--use-mu-symbolic', action='store_true',
+                       help='Use μ-based symbolic solutions (faster evaluation for large M)')
     parser.add_argument('--cache-dir', type=str,
                        default='IBD_analysis/results/f_matrix_cache',
                        help='Directory for F-matrix cache')
@@ -934,12 +1186,12 @@ def main():
                        help='Print all distance matrices for debugging')
 
     # Plot configuration options
-    parser.add_argument('--subplot-param', type=str, default='m',
+    parser.add_argument('--subplot-param', type=str, default='alpha',
                        choices=['m', 'alpha', 'N'],
-                       help='Parameter for subplots in heatmaps (default: m)')
-    parser.add_argument('--y-axis-param', type=str, default='alpha',
+                       help='Parameter for subplots in heatmaps (default: alpha)')
+    parser.add_argument('--y-axis-param', type=str, default='m',
                        choices=['m', 'alpha', 'N'],
-                       help='Parameter for Y-axis in heatmaps (default: alpha)')
+                       help='Parameter for Y-axis in heatmaps (default: m)')
     parser.add_argument('--x-axis-param', type=str, default='N',
                        choices=['m', 'alpha', 'N'],
                        help='Parameter for X-axis in heatmaps (default: N)')
@@ -1009,6 +1261,7 @@ def main():
         distance_methods=args.methods,
         precompute_symbolic=args.precompute_symbolic,
         use_cache=args.use_cache,
+        use_mu_symbolic=args.use_mu_symbolic,  # Use μ-based symbolic solutions
         cache_dir=args.cache_dir,
         verbose=args.verbose,
         print_F=args.print_F,
@@ -1020,18 +1273,30 @@ def main():
     # Plot results
     if not args.no_plots:
         print("\nGenerating plots...")
-        
-        # Standard plots (Y=alpha or equivalent, X=N, subplots=m)
+
+        # Standard plots (Y=m, X=N, subplots=alpha or equivalent)
         plot_concentric_heatmaps(
-            df, 
-            output_dir=args.output_dir, 
+            df,
+            output_dir=args.output_dir,
             use_alpha_per_data=use_alpha_per_data,
             use_mu=use_mu,
-            subplot_param='m', 
-            y_axis_param='alpha', 
-            x_axis_param='N'
+            subplot_param=args.subplot_param,
+            y_axis_param=args.y_axis_param,
+            x_axis_param=args.x_axis_param
         )
-        
+
+        # Case2 vs Case3 comparison plots
+        print("\nGenerating case2 vs case3 comparison heatmaps...")
+        plot_case_comparison_heatmaps(
+            df,
+            output_dir=args.output_dir,
+            use_alpha_per_data=use_alpha_per_data,
+            use_mu=use_mu,
+            subplot_param=args.subplot_param,
+            y_axis_param=args.y_axis_param,
+            x_axis_param=args.x_axis_param
+        )
+
         # Additional plots if using mu or alpha_per_data
         if use_mu:
             # Also plot with Y=m, X=N, subplots=mu

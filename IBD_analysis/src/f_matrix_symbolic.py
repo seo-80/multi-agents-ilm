@@ -152,6 +152,39 @@ def compute_mutation_rates(alpha_vec: List, N: sympy.Symbol) -> List:
     return [alpha_i / (N + alpha_i) for alpha_i in alpha_vec]
 
 
+def compute_mutation_rates_mu(alpha_vec: List, mu: sympy.Symbol) -> List:
+    """
+    Return mutation rates using symbolic μ directly (μ-based mode).
+
+    This function is used when μ is the base symbolic variable instead of α.
+    It preserves the innovation pattern (uniform vs centralized) while using
+    μ directly instead of computing it from α.
+
+    Args:
+        alpha_vec: List of innovation parameters (used to determine which agents mutate)
+                   - If alpha_i > 0: agent i has mutation rate μ
+                   - If alpha_i = 0: agent i has mutation rate 0
+        mu: Symbolic mutation rate parameter
+
+    Returns:
+        List of mutation rates (symbolic μ or 0)
+
+    Examples:
+        Uniform innovation (all α_i = α):
+            alpha_vec = [α, α, α] → returns [μ, μ, μ]
+
+        Centralized innovation (only center has α > 0):
+            alpha_vec = [0, α, 0] → returns [0, μ, 0]
+    """
+    mu_vec = []
+    for alpha_i in alpha_vec:
+        if alpha_i == 0 or alpha_i == sympy.Integer(0):
+            mu_vec.append(sympy.Integer(0))
+        else:
+            mu_vec.append(mu)
+    return mu_vec
+
+
 def get_case_name(center_prestige: bool, centralized_neologism_creation: bool) -> str:
     """
     Get case identifier string for the four model cases.
@@ -649,6 +682,371 @@ def compute_f_matrix_stationary(M: int = 3,
     return F_solution, metadata
 
 
+def compute_f_matrix_stationary_mu(M: int = 3,
+                                   center_prestige: bool = False,
+                                   centralized_neologism_creation: bool = False,
+                                   output_dir: str = None,
+                                   verbose: bool = True,
+                                   n_workers: int = None) -> Tuple[Matrix, Dict]:
+    """
+    Compute the stationary F-matrix symbolically using μ as base variable.
+
+    This is the μ-based version where mutation rate μ is used as a symbolic
+    variable directly, instead of computing it from α. This results in simpler
+    symbolic expressions and faster numerical evaluation.
+
+    Args:
+        M: Number of agents (must be odd, default: 3)
+        center_prestige: Use center-prestige model (default: False)
+        centralized_neologism_creation: Only center creates innovations (default: False)
+        output_dir: Directory to save output files (default: IBD_analysis/results)
+        verbose: Print progress messages
+        n_workers: Number of parallel workers (default: CPU count, use 1 for sequential)
+
+    Returns:
+        Tuple of (F_matrix, metadata):
+            - F_matrix: Stationary F-matrix (symbolic)
+            - metadata: Dict with W, alpha_vec, mu_vec, etc.
+
+    Note:
+        Results are saved with '_mu' suffix: M{M}_{case}_mu.pkl
+        The relationship α = N×μ/(1-μ) can be used to convert between parameters.
+    """
+    # Set default output directory
+    if output_dir is None:
+        script_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        output_dir = os.path.join(script_dir, "results")
+
+    # Check M is odd
+    if M % 2 == 0:
+        raise ValueError("M must be odd")
+
+    case_name = get_case_name(center_prestige, centralized_neologism_creation)
+
+    # Check if final results already exist (with _mu suffix)
+    final_results_path = os.path.join(output_dir, f"M{M}_{case_name}_mu.pkl")
+    if os.path.exists(final_results_path):
+        if verbose:
+            print(f"Final results already exist: {final_results_path}")
+            print(f"Loading existing μ-based results...")
+        results = load_results(final_results_path)
+        # Always regenerate MD file (in case format has been updated)
+        write_results_to_md_mu(M, case_name, results['F_matrix'], results['metadata'], output_dir)
+        return results['F_matrix'], results['metadata']
+
+    # Check for checkpoint to resume from (with _mu suffix)
+    checkpoint_data = _load_checkpoint_mu(M, case_name)
+    if checkpoint_data is not None:
+        # Resume from checkpoint - skip to simplification phase
+        if verbose:
+            print("="*80)
+            print(f"F-Matrix Stationary State (μ-based) - Resuming from Checkpoint")
+            print("="*80)
+            print(f"\nCase: {case_name.upper()}")
+            print(f"Parameters: M={M}, center_prestige={center_prestige}, "
+                  f"centralized_neologism_creation={centralized_neologism_creation}\n")
+
+        # Extract checkpoint data
+        solution_by_var = checkpoint_data['solution_by_var']
+        F_symbolic = checkpoint_data['F_symbolic']
+        var_map = checkpoint_data['var_map']
+        unique_vars = checkpoint_data['unique_vars']
+        metadata = checkpoint_data['metadata']
+
+        # Determine number of workers
+        if n_workers is None:
+            n_workers = mp.cpu_count()
+
+        # Jump to simplification phase
+        if verbose:
+            print("\n" + "="*80)
+            print("PHASE 3: Simplifying solution expressions")
+            print("="*80)
+            print(f"Using {n_workers} worker(s)...\n")
+
+        F_solution = sympy.zeros(M, M)
+
+        if n_workers == 1:
+            # Sequential processing with progress bar
+            positions = [(i, j) for i in range(M) for j in range(M)]
+            for i, j in tqdm(positions, desc="Simplifying F-matrix", unit="element"):
+                var_name = var_map[(i, j)]
+                F_solution[i, j] = simplify(solution_by_var[var_name])
+        else:
+            # Parallel processing
+            f_args = [
+                (i, j, var_map[(i, j)], solution_by_var, unique_vars)
+                for i in range(M) for j in range(M)
+            ]
+
+            with mp.Pool(processes=n_workers) as pool:
+                results = list(tqdm(pool.imap(_simplify_solution_element, f_args),
+                                    total=M*M, desc="Simplifying F-matrix", unit="element"))
+
+            for i, j, simplified_expr in results:
+                F_solution[i, j] = simplified_expr
+
+        if verbose:
+            print("\nSolution simplified!\n")
+
+        # Save results (with _mu suffix)
+        save_results_mu(M, case_name, F_solution, metadata, output_dir)
+        write_results_to_md_mu(M, case_name, F_solution, metadata, output_dir)
+
+        if verbose:
+            print("="*80)
+            print("Computation complete!")
+            print("="*80)
+
+        return F_solution, metadata
+
+    # No checkpoint - start from beginning
+    if verbose:
+        print("="*80)
+        print(f"F-Matrix Stationary State (μ-based) - Symbolic Computation")
+        print("="*80)
+        print(f"\nCase: {case_name.upper()}")
+        print(f"Parameters: M={M}, center_prestige={center_prestige}, "
+              f"centralized_neologism_creation={centralized_neologism_creation}\n")
+
+    # Define symbolic variables (μ instead of α)
+    N, m, mu = symbols('N m mu', real=True, positive=True)
+    if verbose:
+        print(f"Symbolic variables: N (population), m (coupling), μ (mutation rate)\n")
+
+    # Build W matrix (same as α-based)
+    if verbose:
+        print("Building weight matrix W...")
+    W = build_W_matrix(M, center_prestige, m)
+    if verbose:
+        print("Weight matrix W:")
+        for i in range(M):
+            row_str = "  ".join(str(W[i, j]) for j in range(M))
+            print(f"  {row_str}")
+        print()
+
+    # Build alpha vector (still needed to determine innovation pattern)
+    # We use a placeholder 'alpha' symbol just to identify which agents innovate
+    alpha_placeholder = symbols('alpha', real=True, positive=True)
+    if verbose:
+        print("Building innovation parameter vector (to determine pattern)...")
+    alpha_vec = build_alpha_vector(M, centralized_neologism_creation, alpha_placeholder)
+    if verbose:
+        print("Innovation pattern:")
+        for i, alpha_i in enumerate(alpha_vec, 1):
+            has_innovation = (alpha_i != 0 and alpha_i != sympy.Integer(0))
+            print(f"  Agent {i}: {'μ' if has_innovation else '0'} (innovates)" if has_innovation
+                  else f"  Agent {i}: 0 (no innovation)")
+        print()
+
+    # Compute mutation rates using μ directly
+    if verbose:
+        print("Computing mutation rates (μ-based)...")
+    mu_vec = compute_mutation_rates_mu(alpha_vec, mu)
+    if verbose:
+        print("Mutation rates:")
+        for i, mu_i in enumerate(mu_vec, 1):
+            print(f"  μ_{i} = {mu_i}")
+        print()
+
+    # Build D matrix
+    if verbose:
+        print("Building D matrix: D = diag(1-μ_1, 1-μ_2, ..., 1-μ_M)...")
+    D = Matrix.diag(*[1 - mu_i for mu_i in mu_vec])
+
+    # Identify symmetries
+    if verbose:
+        print("Identifying symmetries in F-matrix...")
+        print("  Using: F_ij = F_ji (transpose) and F_{c-i,c-j} = F_{c+i,c+j} (mirror)")
+    var_map = identify_symmetries(M, center_prestige)
+
+    # Get unique variable names
+    unique_vars = sorted(set(var_map.values()))
+    if verbose:
+        print(f"  Number of unique variables: {len(unique_vars)} (out of {M*M} total)")
+        print(f"  Unique variables: {unique_vars}\n")
+
+    # Create symbolic variables for F-matrix elements
+    f_vars_dict = {var_name: symbols(var_name, real=True, positive=True)
+                   for var_name in unique_vars}
+
+    # Build symbolic F-matrix using variable map
+    F_symbolic = sympy.zeros(M, M)
+    for i in range(M):
+        for j in range(M):
+            var_name = var_map[(i, j)]
+            F_symbolic[i, j] = f_vars_dict[var_name]
+
+    # Compute G = W D F D W^T
+    if verbose:
+        print("\n" + "="*80)
+        print("PHASE 1: Computing G = W × D × F × D × W^T")
+        print("="*80)
+
+    # Determine number of workers
+    if n_workers is None:
+        n_workers = mp.cpu_count()
+
+    if verbose:
+        print(f"Using {n_workers} worker(s)...\n")
+
+    G = sympy.zeros(M, M)
+
+    if n_workers == 1:
+        # Sequential processing with progress bar
+        positions = [(i, j) for i in range(M) for j in range(M)]
+        for i, j in tqdm(positions, desc="Computing G matrix", unit="element"):
+            # Compute G[i,j] = sum_k sum_l W[i,k] * D[k,k] * F[k,l] * D[l,l] * W[j,l]
+            g_ij = 0
+            for k in range(M):
+                for l in range(M):
+                    g_ij += W[i, k] * D[k, k] * F_symbolic[k, l] * D[l, l] * W[j, l]
+            G[i, j] = simplify(g_ij)
+    else:
+        # Parallel processing (using μ-based worker function)
+        # Prepare arguments: need to pass mu_vec for rebuilding D in workers
+        g_args = [
+            (i, j, M, center_prestige, var_map, unique_vars, mu_vec)
+            for i in range(M) for j in range(M)
+        ]
+
+        # Process in parallel with progress bar
+        with mp.Pool(processes=n_workers) as pool:
+            results = list(tqdm(pool.imap(_simplify_G_element, g_args),
+                                total=M*M, desc="Computing G matrix", unit="element"))
+
+        # Reconstruct G from results
+        for i, j, simplified_g_ij in results:
+            G[i, j] = simplified_g_ij
+
+    if verbose:
+        print("\nG matrix computed!\n")
+
+    # Build equations: F_ij = G_ij (off-diagonal) or F_ii = 1/N + (1-1/N)*G_ii (diagonal)
+    if verbose:
+        print("\n" + "="*80)
+        print("PHASE 2: Solving stationary equations")
+        print("="*80)
+        print("Building equations...")
+        print("  Off-diagonal: F_ij = G_ij")
+        print("  Diagonal: F_ii = 1/N + (1-1/N)×G_ii\n")
+
+    equations = []
+    for i in range(M):
+        for j in range(M):
+            if i == j:
+                # Diagonal: F_ii = 1/N + (1-1/N)*G_ii
+                eq = Eq(F_symbolic[i, j], 1/N + (1 - 1/N) * G[i, j])
+            else:
+                # Off-diagonal: F_ij = G_ij
+                eq = Eq(F_symbolic[i, j], G[i, j])
+            equations.append(eq)
+
+    # Use only unique equations (due to symmetries)
+    unique_equations = []
+    seen_vars = set()
+    for eq in equations:
+        # Get the F variable on LHS
+        lhs_var = eq.lhs
+        var_str = str(lhs_var)
+        if var_str not in seen_vars:
+            unique_equations.append(eq)
+            seen_vars.add(var_str)
+
+    if verbose:
+        print(f"Total equations: {len(equations)}")
+        print(f"Unique equations (after symmetries): {len(unique_equations)}")
+        print(f"Variables: {len(f_vars_dict)}\n")
+        print("Solving system of equations...")
+        print("(This may take several minutes for large M...)\n")
+
+    # Solve the system
+    solution = solve(unique_equations, list(f_vars_dict.values()), dict=True)
+
+    if not solution:
+        raise ValueError("No solution found for stationary F-matrix")
+
+    if len(solution) > 1:
+        if verbose:
+            print(f"Warning: Multiple solutions found ({len(solution)}), using the first one")
+
+    solution = solution[0]
+
+    # Convert solution dict to use variable names as keys (for easier pickling)
+    solution_by_var = {var_name: solution[sym] for var_name, sym in f_vars_dict.items()}
+
+    if verbose:
+        print("System solved successfully!\n")
+
+    # Prepare metadata for checkpoint
+    metadata = {
+        'M': M,
+        'center_prestige': center_prestige,
+        'centralized_neologism_creation': centralized_neologism_creation,
+        'case_name': case_name,
+        'W': W,
+        'alpha_vec': alpha_vec,  # Keep for pattern information
+        'mu_vec': mu_vec,
+        'symbolic_variables': ['N', 'm', 'mu'],  # Different from α-based
+        'timestamp': datetime.now().isoformat(),
+        'version': 'mu_based',  # Mark as μ-based version
+    }
+
+    # Save checkpoint after solve completes (with _mu suffix)
+    if verbose:
+        print("Saving checkpoint...")
+    _save_checkpoint_mu(M, case_name, solution_by_var, F_symbolic, var_map,
+                        unique_vars, f_vars_dict, metadata)
+    if verbose:
+        print()
+
+    # Build final F-matrix with solutions
+    if verbose:
+        print("\n" + "="*80)
+        print("PHASE 3: Simplifying solution expressions")
+        print("="*80)
+        print(f"Using {n_workers} worker(s)...\n")
+
+    F_solution = sympy.zeros(M, M)
+
+    if n_workers == 1:
+        # Sequential processing with progress bar
+        positions = [(i, j) for i in range(M) for j in range(M)]
+        for i, j in tqdm(positions, desc="Simplifying F-matrix", unit="element"):
+            var_name = var_map[(i, j)]
+            F_solution[i, j] = simplify(solution_by_var[var_name])
+    else:
+        # Parallel processing
+        # Prepare arguments for workers
+        f_args = [
+            (i, j, var_map[(i, j)], solution_by_var, unique_vars)
+            for i in range(M) for j in range(M)
+        ]
+
+        # Process in parallel with progress bar
+        with mp.Pool(processes=n_workers) as pool:
+            results = list(tqdm(pool.imap(_simplify_solution_element, f_args),
+                                total=M*M, desc="Simplifying F-matrix", unit="element"))
+
+        # Reconstruct F_solution from results
+        for i, j, simplified_expr in results:
+            F_solution[i, j] = simplified_expr
+
+    if verbose:
+        print("\nSolution simplified!\n")
+
+    # Save results (metadata was already prepared before checkpoint save)
+    save_results_mu(M, case_name, F_solution, metadata, output_dir)
+    write_results_to_md_mu(M, case_name, F_solution, metadata, output_dir)
+
+    if verbose:
+        print("="*80)
+        print("Computation complete!")
+        print("="*80)
+
+    return F_solution, metadata
+
+
 # ============================================================================
 # 3. Output Functions
 # ============================================================================
@@ -1018,6 +1416,335 @@ def write_results_to_md(M: int, case_name: str, F_matrix: Matrix,
     print(f"Results written to: {filepath}")
 
 
+# ============================================================================
+# 3b. Output Functions for μ-based Version
+# ============================================================================
+
+def _get_checkpoint_path_mu(M: int, case_name: str) -> str:
+    """
+    Get the checkpoint file path for a given M and case (μ-based version).
+
+    Args:
+        M: Number of agents
+        case_name: Case identifier
+
+    Returns:
+        Path to checkpoint file (with _mu suffix)
+    """
+    script_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    checkpoint_dir = os.path.join(script_dir, "checkpoints", f"M{M}")
+    os.makedirs(checkpoint_dir, exist_ok=True)
+    return os.path.join(checkpoint_dir, f"{case_name}_solved_mu.pkl")
+
+
+def _save_checkpoint_mu(M: int, case_name: str, solution_by_var: Dict,
+                        F_symbolic: Matrix, var_map: Dict, unique_vars: List,
+                        f_vars_dict: Dict, metadata: Dict):
+    """
+    Save checkpoint after solve() completes (μ-based version).
+
+    This allows resumption from the simplification phase if computation is interrupted.
+
+    Args:
+        M: Number of agents
+        case_name: Case identifier
+        solution_by_var: Solution dictionary mapping variable names to expressions
+        F_symbolic: Symbolic F-matrix with variable placeholders
+        var_map: Symmetry mapping dictionary
+        unique_vars: List of unique variable names
+        f_vars_dict: Dictionary mapping variable names to symbols
+        metadata: Metadata dictionary
+    """
+    checkpoint_path = _get_checkpoint_path_mu(M, case_name)
+
+    checkpoint_data = {
+        'solution_by_var': solution_by_var,
+        'F_symbolic': F_symbolic,
+        'var_map': var_map,
+        'unique_vars': unique_vars,
+        'f_vars_dict': f_vars_dict,
+        'metadata': metadata,
+    }
+
+    with open(checkpoint_path, 'wb') as f:
+        pickle.dump(checkpoint_data, f)
+
+    print(f"Checkpoint saved to: {checkpoint_path}")
+
+
+def _load_checkpoint_mu(M: int, case_name: str) -> Dict:
+    """
+    Load checkpoint if it exists (μ-based version).
+
+    Args:
+        M: Number of agents
+        case_name: Case identifier
+
+    Returns:
+        Checkpoint data dictionary, or None if checkpoint doesn't exist
+    """
+    checkpoint_path = _get_checkpoint_path_mu(M, case_name)
+
+    if not os.path.exists(checkpoint_path):
+        return None
+
+    with open(checkpoint_path, 'rb') as f:
+        checkpoint_data = pickle.load(f)
+
+    print(f"Checkpoint loaded from: {checkpoint_path}")
+    print(f"  Resuming from simplification phase...")
+
+    return checkpoint_data
+
+
+def save_results_mu(M: int, case_name: str, F_matrix: Matrix,
+                    metadata: Dict, output_dir: str):
+    """
+    Save computation results to a pickle file (μ-based version).
+
+    Args:
+        M: Number of agents
+        case_name: Case identifier
+        F_matrix: Stationary F-matrix
+        metadata: Metadata dictionary
+        output_dir: Output directory path
+    """
+    filename = f"M{M}_{case_name}_mu.pkl"
+    filepath = os.path.join(output_dir, filename)
+    os.makedirs(output_dir, exist_ok=True)
+
+    results = {
+        'metadata': metadata,
+        'F_matrix': F_matrix,
+    }
+
+    with open(filepath, 'wb') as f:
+        pickle.dump(results, f)
+
+    print(f"Results saved to: {filepath}")
+
+
+# Global cache for μ-based results (separate from α-based cache)
+_RESULTS_CACHE_MU = {}
+
+
+def load_results_by_case_mu(M: int, case_name: str, output_dir: str = None) -> Dict[str, Any]:
+    """
+    Load computation results by M and case name (μ-based version).
+
+    Results are cached in memory (separate cache from α-based) to avoid redundant
+    file I/O when the same file is loaded multiple times within a single process.
+
+    Args:
+        M: Number of agents
+        case_name: Case identifier ("case1", "case2", "case3", or "case4")
+        output_dir: Results directory path
+
+    Returns:
+        Dictionary containing computation results
+    """
+    # Determine output directory
+    if output_dir is None:
+        script_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        output_dir = os.path.join(script_dir, "results")
+
+    # Create cache key (separate from α-based cache)
+    cache_key = (M, case_name, output_dir, 'mu')
+
+    # Check cache first
+    if cache_key in _RESULTS_CACHE_MU:
+        print(f"μ-based results loaded from cache: M={M}, case={case_name}")
+        return _RESULTS_CACHE_MU[cache_key]
+
+    # Load from file if not cached
+    filename = f"M{M}_{case_name}_mu.pkl"
+    filepath = os.path.join(output_dir, filename)
+    results = load_results(filepath)
+
+    # Store in cache
+    _RESULTS_CACHE_MU[cache_key] = results
+
+    return results
+
+
+def clear_results_cache_mu():
+    """
+    Clear the μ-based results cache to free memory.
+
+    This is useful when processing many different cases and memory usage
+    becomes a concern.
+    """
+    global _RESULTS_CACHE_MU
+    num_cached = len(_RESULTS_CACHE_MU)
+    _RESULTS_CACHE_MU.clear()
+    print(f"Cleared {num_cached} cached μ-based result(s)")
+
+
+def write_results_to_md_mu(M: int, case_name: str, F_matrix: Matrix,
+                            metadata: Dict, output_dir: str):
+    """
+    Write computation results to a markdown file (μ-based version).
+
+    Args:
+        M: Number of agents
+        case_name: Case identifier
+        F_matrix: Stationary F-matrix
+        metadata: Metadata dictionary
+        output_dir: Output directory path
+    """
+    filename = f"M{M}_{case_name}_mu.md"
+    filepath = os.path.join(output_dir, filename)
+    os.makedirs(output_dir, exist_ok=True)
+
+    W = metadata['W']
+    alpha_vec = metadata['alpha_vec']
+    mu_vec = metadata['mu_vec']
+    center_prestige = metadata['center_prestige']
+    centralized_neologism_creation = metadata['centralized_neologism_creation']
+
+    with open(filepath, 'w', encoding='utf-8') as f:
+        # Header (mark as μ-based)
+        f.write(f"# F-Matrix Stationary Solution (μ-based): M={M}, {case_name.upper()}\n\n")
+
+        # Parameters
+        f.write("## Parameters\n\n")
+        f.write(f"- **Number of agents (M)**: {M}\n")
+        f.write(f"- **Center prestige**: {center_prestige}\n")
+        f.write(f"- **Centralized neologism creation**: {centralized_neologism_creation}\n")
+        f.write(f"- **Computation mode**: μ-based (mutation rate as base variable)\n\n")
+
+        # Case description
+        f.write("## Case Description\n\n")
+        if case_name == "case1":
+            f.write("**Case 1**: Symmetric bidirectional interaction + Uniform innovation\n")
+            f.write("- All agents interact symmetrically with neighbors\n")
+            f.write("- All agents create innovations equally (μ_i = μ for all i)\n\n")
+        elif case_name == "case2":
+            f.write("**Case 2**: Center-outward asymmetric interaction + Uniform innovation\n")
+            f.write("- Information flows from center to periphery\n")
+            f.write("- All agents create innovations equally (μ_i = μ for all i)\n\n")
+        elif case_name == "case3":
+            f.write("**Case 3**: Symmetric bidirectional interaction + Center-only innovation\n")
+            f.write("- All agents interact symmetrically with neighbors\n")
+            f.write("- Only center agent creates innovations (μ_c = μ, μ_i = 0 for i ≠ c)\n\n")
+        else:  # case4
+            f.write("**Case 4**: Center-outward asymmetric interaction + Center-only innovation\n")
+            f.write("- Information flows from center to periphery\n")
+            f.write("- Only center agent creates innovations (μ_c = μ, μ_i = 0 for i ≠ c)\n\n")
+
+        # Model equations
+        f.write("## Model Equations\n\n")
+        f.write("F-matrix update equations (stationary state):\n\n")
+        f.write("For $i \\neq j$:\n")
+        f.write("$$F_{ij} = \\sum_{k}\\sum_{l}W_{ik}W_{jl}(1-\\mu_k)(1-\\mu_l)F_{kl}$$\n\n")
+        f.write("For $i = j$:\n")
+        f.write("$$F_{ii} = \\frac{1}{N}+\\left(1-\\frac{1}{N}\\right)\\sum_{k}\\sum_{l}W_{ik}W_{il}(1-\\mu_k)(1-\\mu_l)F_{kl}$$\n\n")
+
+        # Symbolic variables (μ instead of α)
+        f.write("## Symbolic Variables\n\n")
+        f.write("- $N$: Population size per agent\n")
+        f.write("- $m$: Coupling strength (migration/copying weight)\n")
+        f.write("- $\\mu$: Mutation rate (base symbolic variable)\n\n")
+
+        # Parameter Relationships
+        f.write("## Parameter Relationships\n\n")
+        f.write("The relationship between innovation parameter $\\alpha$ and mutation rate $\\mu$ is:\n")
+        f.write("$$\\mu = \\frac{\\alpha}{N + \\alpha} \\quad \\Leftrightarrow \\quad \\alpha = \\frac{N\\mu}{1-\\mu}$$\n\n")
+        f.write("In this μ-based computation, μ is used directly as the symbolic variable,\n")
+        f.write("resulting in simpler symbolic expressions compared to the α-based version.\n\n")
+
+        # Weight matrix W
+        f.write("## Weight Matrix W\n\n")
+        f.write("$$\n")
+        f.write("W = \\begin{bmatrix}\n")
+        for i in range(M):
+            row_elements = [latex(W[i, j]) for j in range(M)]
+            row_str = " & ".join(row_elements)
+            if i < M - 1:
+                f.write(f"{row_str} \\\\\n")
+            else:
+                f.write(f"{row_str}\n")
+        f.write("\\end{bmatrix}\n")
+        f.write("$$\n\n")
+
+        # Mutation rates
+        f.write("## Mutation Rates\n\n")
+        for i, mu_i in enumerate(mu_vec, 1):
+            f.write(f"- $\\mu_{i} = {latex(mu_i)}$\n")
+        f.write("\n")
+
+        # F-matrix solution
+        f.write("## F-Matrix Solution\n\n")
+        f.write("$$\n")
+        f.write("F = \\begin{bmatrix}\n")
+        for i in range(M):
+            row_elements = [latex(F_matrix[i, j]) for j in range(M)]
+            row_str = " & ".join(row_elements)
+            if i < M - 1:
+                f.write(f"{row_str} \\\\\n")
+            else:
+                f.write(f"{row_str}\n")
+        f.write("\\end{bmatrix}\n")
+        f.write("$$\n\n")
+
+        # Individual elements
+        f.write("## F-Matrix Elements\n\n")
+        for i in range(M):
+            for j in range(M):
+                f.write(f"$$F_{{{i+1},{j+1}}} = {latex(F_matrix[i, j])}$$\n\n")
+
+        # Nei's Standard Distance Matrix
+        f.write("## Nei's Standard Distance Matrix (Symbolic)\n\n")
+        f.write("Nei's standard genetic distance formula:\n\n")
+        f.write("$$D_{ij} = -\\ln\\left(\\frac{F_{ij}}{\\sqrt{F_{ii} \\cdot F_{jj}}}\\right)$$\n\n")
+
+        # Compute Nei's distance matrix
+        D_matrix = sympy.zeros(M, M)
+        for i in range(M):
+            for j in range(M):
+                if i == j:
+                    D_matrix[i, j] = sympy.Integer(0)
+                else:
+                    D_matrix[i, j] = -sympy.ln(F_matrix[i, j] / sympy.sqrt(F_matrix[i, i] * F_matrix[j, j]))
+
+        # Write distance matrix in LaTeX format
+        f.write("$$\n")
+        f.write("D = \\begin{bmatrix}\n")
+        for i in range(M):
+            row_elements = [latex(D_matrix[i, j]) for j in range(M)]
+            row_str = " & ".join(row_elements)
+            if i < M - 1:
+                f.write(f"{row_str} \\\\\n")
+            else:
+                f.write(f"{row_str}\n")
+        f.write("\\end{bmatrix}\n")
+        f.write("$$\n\n")
+
+        # Distance Differences for Concentric Analysis
+        center = M // 2
+        f.write("## Distance Differences for Concentric Analysis\n\n")
+        f.write(f"For concentric distribution detection, we compute the difference between:\n")
+        f.write(f"- Distance from left-side agent i (i < {center}) to center agent ({center})\n")
+        f.write(f"- Distance from left-side agent i to right-side agent j (j > {center})\n\n")
+        f.write(f"If $D_{{i,{center}}} - D_{{i,j}} < 0$, agent i is closer to the opposite-side agent j than to the center, indicating a concentric pattern.\n\n")
+
+        for i in range(center):
+            f.write(f"### Agent {i} (left side)\n\n")
+            for j in range(center + 1, M):
+                diff = D_matrix[i, center] - D_matrix[i, j]
+                diff = logcombine(diff, force=True)
+                diff = simplify(diff)
+                f.write(f"$$D_{{{i},{center}}} - D_{{{i},{j}}} = {latex(diff)}$$\n\n")
+
+        # Metadata
+        f.write("## Computation Metadata\n\n")
+        f.write(f"- **Timestamp**: {metadata['timestamp']}\n")
+        f.write(f"- **Version**: μ-based symbolic computation\n")
+        f.write(f"- **Symbolic variables**: {', '.join(metadata['symbolic_variables'])}\n\n")
+
+    print(f"Results written to: {filepath}")
+
+
 def append_distance_diff_srepr_to_md(M: int, case_name: str, output_dir: str = None):
     """
     Compute distance differences and append them as srepr format to the .md file.
@@ -1120,6 +1847,8 @@ def main():
                        help='Output directory (default: IBD_analysis/results)')
     parser.add_argument('--workers', type=int, default=None,
                        help='Number of parallel workers (default: CPU count, use 1 for sequential)')
+    parser.add_argument('--use-mu', action='store_true',
+                       help='Use μ as base symbolic variable instead of α (results in simpler expressions)')
 
     args = parser.parse_args()
 
@@ -1144,18 +1873,31 @@ def main():
             center_prestige, centralized_neologism_creation = case_configs[case_name]
 
             print(f"\n{'='*80}")
-            print(f"Computing M={M}, {case_name}")
+            mode_str = "(μ-based)" if args.use_mu else "(α-based)"
+            print(f"Computing M={M}, {case_name} {mode_str}")
             print(f"{'='*80}\n")
 
             try:
-                compute_f_matrix_stationary(
-                    M=M,
-                    center_prestige=center_prestige,
-                    centralized_neologism_creation=centralized_neologism_creation,
-                    output_dir=args.output_dir,
-                    verbose=True,
-                    n_workers=args.workers
-                )
+                if args.use_mu:
+                    # Use μ-based symbolic computation
+                    compute_f_matrix_stationary_mu(
+                        M=M,
+                        center_prestige=center_prestige,
+                        centralized_neologism_creation=centralized_neologism_creation,
+                        output_dir=args.output_dir,
+                        verbose=True,
+                        n_workers=args.workers
+                    )
+                else:
+                    # Use α-based symbolic computation (default)
+                    compute_f_matrix_stationary(
+                        M=M,
+                        center_prestige=center_prestige,
+                        centralized_neologism_creation=centralized_neologism_creation,
+                        output_dir=args.output_dir,
+                        verbose=True,
+                        n_workers=args.workers
+                    )
             except Exception as e:
                 print(f"\nError computing M={M}, {case_name}:")
                 print(f"  {type(e).__name__}: {e}")
